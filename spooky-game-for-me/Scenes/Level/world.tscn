@@ -44,6 +44,16 @@ sky_material = SubResource("ProceduralSkyMaterial_2r8si")
 [sub_resource type="Environment" id="Environment_utc5s"]
 background_mode = 2
 sky = SubResource("Sky_xubsh")
+ambient_light_source = 1
+ssao_enabled = true
+ssil_enabled = true
+sdfgi_use_occlusion = true
+sdfgi_bounce_feedback = 0.25
+sdfgi_energy = 0.75
+glow_enabled = true
+volumetric_fog_enabled = true
+volumetric_fog_density = 0.0125
+volumetric_fog_albedo = Color(0.70380783, 0.70380783, 0.70380783, 1)
 
 [node name="World" type="Node3D" unique_id=665401259]
 
@@ -65,11 +75,14 @@ continuous_cd = false
 contact_monitor = false
 max_contacts_reported = 0
 
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="." unique_id=80573801]
+transform = Transform3D(1, 0, 0, 0, 0.38793635, 0.9216862, 0, -0.9216862, 0.38793635, 0, 9.154581, 0)
+light_indirect_energy = 0.75
+shadow_enabled = true
+sky_mode = 1
+
 [node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=1902435030]
 environment = SubResource("Environment_utc5s")
-
-[node name="DirectionalLight3D" type="DirectionalLight3D" parent="WorldEnvironment" unique_id=80573801]
-transform = Transform3D(1, 0, 0, 0, 0.38793635, 0.9216862, 0, -0.9216862, 0.38793635, 0, 9.154581, 0)
 
 [node name="Node3D" type="Node3D" parent="." unique_id=397369242]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.075, 0)
