@@ -1,0 +1,59 @@
+[gd_scene format=3 uid="uid://bx6ed3dnw7n8h"]
+
+[ext_resource type="Script" uid="uid://bblpcayuak618" path="res://Scenes/Entity/Player/Player3d.cs" id="1_ab5dg"]
+
+[sub_resource type="PhysicsMaterial" id="PhysicsMaterial_player"]
+friction = 0.0
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_utc5s"]
+radius = 0.38
+height = 1.8
+
+[sub_resource type="CapsuleMesh" id="CapsuleMesh_utc5s"]
+radius = 0.38
+height = 1.8
+
+[sub_resource type="SphereShape3D" id="SphereShape3D_ground"]
+radius = 0.32
+
+[sub_resource type="SphereShape3D" id="SphereShape3D_headroom"]
+radius = 0.32
+
+[node name="Player3d" type="RigidBody3D" unique_id=702087429]
+collision_layer = 2
+physics_material_override = SubResource("PhysicsMaterial_player")
+lock_rotation = true
+continuous_cd = true
+contact_monitor = true
+max_contacts_reported = 8
+script = ExtResource("1_ab5dg")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=786993161]
+shape = SubResource("CapsuleShape3D_utc5s")
+
+[node name="MeshInstance3D" type="MeshInstance3D" parent="." unique_id=242697585]
+mesh = SubResource("CapsuleMesh_utc5s")
+
+[node name="Head" type="Node3D" parent="." unique_id=912340111]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
+
+[node name="Camera3D" type="Camera3D" parent="Head" unique_id=912340112]
+current = true
+fov = 75.0
+
+[node name="GrabRay" type="RayCast3D" parent="Head/Camera3D" unique_id=912340113]
+target_position = Vector3(0, 0, -2.6)
+collision_mask = 1
+
+[node name="GrabTarget" type="Marker3D" parent="Head/Camera3D" unique_id=912340114]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -1.6)
+
+[node name="GroundCast" type="ShapeCast3D" parent="." unique_id=912340115]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.56, 0)
+shape = SubResource("SphereShape3D_ground")
+target_position = Vector3(0, -0.15, 0)
+
+[node name="HeadroomCast" type="ShapeCast3D" parent="." unique_id=912340116]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.25, 0)
+shape = SubResource("SphereShape3D_headroom")
+target_position = Vector3(0, 0.45, 0)

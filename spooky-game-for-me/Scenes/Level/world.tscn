@@ -1,0 +1,76 @@
+[gd_scene format=3 uid="uid://b3v2eyoj17bqp"]
+
+[ext_resource type="Texture2D" uid="uid://c0ihuy7o5o42" path="res://icon.svg" id="1_prd13"]
+[ext_resource type="PackedScene" uid="uid://b5m3748258jkh" path="res://Assets/3d/ProceduralPieces/CatacombL.glb" id="2_14jpf"]
+[ext_resource type="PackedScene" uid="uid://bx6ed3dnw7n8h" path="res://Scenes/Entity/Player/player_3d.tscn" id="2_ss7qa"]
+[ext_resource type="PackedScene" uid="uid://d26y2ewna5lyv" path="res://Assets/3d/ProceduralPieces/CatacombBigroom.gltf" id="4_7ong7"]
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_utc5s"]
+size = Vector3(100, 0.25, 100)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_ss7qa"]
+albedo_texture = ExtResource("1_prd13")
+uv1_scale = Vector3(0.5, 0.5, 0.5)
+uv1_triplanar = true
+
+[sub_resource type="BoxMesh" id="BoxMesh_utc5s"]
+lightmap_size_hint = Vector2i(1004, 508)
+size = Vector3(100, 0.25, 100)
+
+[sub_resource type="Gradient" id="Gradient_kgamu"]
+offsets = PackedFloat32Array(0.5185185, 1)
+
+[sub_resource type="FastNoiseLite" id="FastNoiseLite_kokr5"]
+seed = 3
+frequency = 0.0069
+
+[sub_resource type="NoiseTexture2D" id="NoiseTexture2D_omr8w"]
+noise = SubResource("FastNoiseLite_kokr5")
+color_ramp = SubResource("Gradient_kgamu")
+seamless = true
+invert = true
+seamless_blend_skirt = 0.421
+
+[sub_resource type="ProceduralSkyMaterial" id="ProceduralSkyMaterial_2r8si"]
+sky_top_color = Color(0.20058286, 0.44585353, 0.7960509, 1)
+sky_curve = 0.11367877
+sky_cover = SubResource("NoiseTexture2D_omr8w")
+
+[sub_resource type="Sky" id="Sky_xubsh"]
+sky_material = SubResource("ProceduralSkyMaterial_2r8si")
+
+[sub_resource type="Environment" id="Environment_utc5s"]
+background_mode = 2
+sky = SubResource("Sky_xubsh")
+
+[node name="World" type="Node3D" unique_id=665401259]
+
+[node name="StaticBody3D" type="StaticBody3D" parent="." unique_id=306002350]
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="StaticBody3D" unique_id=1055753362]
+shape = SubResource("BoxShape3D_utc5s")
+
+[node name="MeshInstance3D" type="MeshInstance3D" parent="StaticBody3D" unique_id=560672293]
+material_override = SubResource("StandardMaterial3D_ss7qa")
+mesh = SubResource("BoxMesh_utc5s")
+
+[node name="Player3d" parent="." unique_id=702087429 instance=ExtResource("2_ss7qa")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.605855, 3.1295333, -7.2317142)
+collision_layer = 1
+physics_material_override = null
+lock_rotation = false
+continuous_cd = false
+contact_monitor = false
+max_contacts_reported = 0
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=1902435030]
+environment = SubResource("Environment_utc5s")
+
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="WorldEnvironment" unique_id=80573801]
+transform = Transform3D(1, 0, 0, 0, 0.38793635, 0.9216862, 0, -0.9216862, 0.38793635, 0, 9.154581, 0)
+
+[node name="blockbench_export" parent="." unique_id=1794091306 instance=ExtResource("2_14jpf")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.73135614, 0.375, -0.12810802)
+
+[node name="blockbench_export2" parent="." unique_id=1307202370 instance=ExtResource("4_7ong7")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.73522925, 0.37499976, -3.3749657)
