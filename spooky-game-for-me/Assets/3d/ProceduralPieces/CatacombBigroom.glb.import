@@ -3,13 +3,13 @@
 importer="scene"
 importer_version=1
 type="PackedScene"
-uid="uid://d26y2ewna5lyv"
-path="res://.godot/imported/CatacombBigroom.gltf-c14ec3d51b72c8e3671359a807873611.scn"
+uid="uid://baw2oi70vb6p3"
+path="res://.godot/imported/CatacombBigroom.glb-13c20e46cbebe7e306f92d31e648c1fa.scn"
 
 [deps]
 
-source_file="res://Assets/3d/ProceduralPieces/CatacombBigroom.gltf"
-dest_files=["res://.godot/imported/CatacombBigroom.gltf-c14ec3d51b72c8e3671359a807873611.scn"]
+source_file="res://Assets/3d/ProceduralPieces/CatacombBigroom.glb"
+dest_files=["res://.godot/imported/CatacombBigroom.glb-13c20e46cbebe7e306f92d31e648c1fa.scn"]
 
 [params]
 
