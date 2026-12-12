@@ -1,0 +1,708 @@
+using Godot;
+using System;
+using System.Collections.Generic;
+
+public partial class CatacombGenerator : Node3D
+{
+	[Flags]
+	private enum DirMask
+	{
+		None = 0,
+		North = 1 << 0, // -Z
+		East = 1 << 1,  // +X
+		South = 1 << 2, // +Z
+		West = 1 << 3   // -X
+	}
+
+	private readonly struct PieceEntry
+	{
+		public readonly PackedScene Scene;
+		public readonly DirMask BaseMask;
+
+		public PieceEntry(PackedScene scene, DirMask baseMask)
+		{
+			Scene = scene;
+			BaseMask = baseMask;
+		}
+	}
+
+	private readonly struct LandmarkEntrance
+	{
+		public readonly Vector2I InsideCell;
+		public readonly Vector2I OutsideCell;
+		public readonly DirMask DirFromInside;
+		public readonly DirMask DirFromOutside;
+
+		public LandmarkEntrance(Vector2I insideCell, Vector2I outsideCell, DirMask dirFromInside, DirMask dirFromOutside)
+		{
+			InsideCell = insideCell;
+			OutsideCell = outsideCell;
+			DirFromInside = dirFromInside;
+			DirFromOutside = dirFromOutside;
+		}
+	}
+
+	private static readonly (Vector2I Offset, DirMask Dir, DirMask Opposite)[] Directions =
+	{
+		(new Vector2I(0, -1), DirMask.North, DirMask.South),
+		(new Vector2I(1, 0),  DirMask.East,  DirMask.West),
+		(new Vector2I(0, 1),  DirMask.South, DirMask.North),
+		(new Vector2I(-1, 0), DirMask.West,  DirMask.East)
+	};
+
+	[ExportGroup("Seed & Layout")]
+	[Export] public int Seed = 1337;
+	[Export] public bool UseRandomSeed = false;
+	[Export] public int GridWidth = 11;
+	[Export] public int GridHeight = 11;
+	[Export] public int TargetCellCount = 48;
+	[Export] public float TileSize = 3.25f;
+	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float LoopChance = 0.22f;
+	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float RoomVariantChance = 0.35f;
+	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float BlockedAlcoveChance = 0.25f;
+
+	[ExportGroup("Landmarks")]
+	[Export] public bool SpawnBigLandmarkRoom = true;
+	[Export] public PackedScene BigLandmarkRoomPiece;
+
+	[ExportGroup("Player Placement")]
+	[Export] public NodePath PlayerPath;
+	[Export] public float PlayerSpawnHeight = 1.05f;
+	[Export] public bool SpawnStarterFlashlight = true;
+	[Export] public PackedScene FlashlightScene;
+
+	[ExportGroup("Modular Pieces")]
+	[Export] public PackedScene StraightPiece;
+	[Export] public PackedScene LPiece;
+	[Export] public PackedScene LRoomPiece;
+	[Export] public PackedScene TPiece;
+	[Export] public PackedScene TRoomPiece;
+	[Export] public PackedScene XPiece;
+	[Export] public PackedScene BigRoomPiece;
+
+	[ExportGroup("Deadend Variants")]
+	[Export] public PackedScene LeftLDeadendPiece;
+	[Export] public PackedScene LeftLRoomDeadendPiece;
+	[Export] public PackedScene RightLDeadendPiece;
+	[Export] public PackedScene RightLRoomDeadendPiece;
+	[Export] public PackedScene TDeadend1Piece; // Straight (N, S) with blocked side alcove
+	[Export] public PackedScene TDeadend2Piece; // Corner (S, W) with blocked side alcove
+	[Export] public PackedScene TDeadend3Piece; // Corner (N, W) with blocked side alcove
+	[Export] public PackedScene TDeadend4Piece; // 1-opening deadend (N)
+	[Export] public PackedScene TDeadend5Piece; // 1-opening deadend (S)
+
+	public Vector2I SpawnCell { get; private set; }
+	public Vector2I LandmarkOrigin { get; private set; }
+	public bool HasLandmark { get; private set; }
+	public int ActiveSeed { get; private set; }
+
+	private Node3D _tilesRoot;
+	private StandardMaterial3D _plugMaterial;
+	private readonly List<PieceEntry> _oneWayDeadends = new();
+	private readonly List<PieceEntry> _cornerBlockedVariants = new();
+
+	public override void _Ready()
+	{
+		LoadDefaultPiecesIfUnset();
+		BuildVariantPools();
+		Generate();
+	}
+
+	public void Generate()
+	{
+		if (_tilesRoot != null && IsInstanceValid(_tilesRoot))
+		{
+			_tilesRoot.QueueFree();
+		}
+
+		_tilesRoot = new Node3D { Name = "GeneratedTiles" };
+		AddChild(_tilesRoot);
+
+		var rng = new RandomNumberGenerator();
+		if (UseRandomSeed)
+		{
+			rng.Randomize();
+			ActiveSeed = (int)rng.Randi();
+		}
+		else
+		{
+			ActiveSeed = Seed;
+		}
+		rng.Seed = (ulong)(uint)ActiveSeed;
+
+		int width = Mathf.Max(5, GridWidth);
+		int height = Mathf.Max(5, GridHeight);
+		int targetCells = Mathf.Clamp(TargetCellCount, 6, width * height);
+
+		var cells = new Dictionary<Vector2I, DirMask>();
+		var reservedCells = new HashSet<Vector2I>();
+		var landmarkEntrances = new List<LandmarkEntrance>();
+
+		SpawnCell = new Vector2I(width / 2, height / 2);
+		HasLandmark = false;
+		int landmarkRotSteps = 0;
+
+		// 1. Reserve a 2x2 footprint for the Big Landmark Room (away from SpawnCell, with 1-cell margin for entrances)
+		if (SpawnBigLandmarkRoom && BigLandmarkRoomPiece != null && TryPickLandmarkPlacement(width, height, rng, out Vector2I origin, out int rotSteps))
+		{
+			HasLandmark = true;
+			LandmarkOrigin = origin;
+			landmarkRotSteps = rotSteps;
+
+			for (int dx = 0; dx < 2; dx++)
+			{
+				for (int dy = 0; dy < 2; dy++)
+				{
+					reservedCells.Add(new Vector2I(origin.X + dx, origin.Y + dy));
+				}
+			}
+
+			landmarkEntrances.AddRange(GetBigLandmarkEntrances(origin, rotSteps));
+		}
+
+		cells[SpawnCell] = DirMask.None;
+
+		// 2. Carve a guaranteed path from SpawnCell to each landmark entrance outside cell
+		foreach (var entrance in landmarkEntrances)
+		{
+			CarvePathToTarget(SpawnCell, entrance.OutsideCell, width, height, cells, reservedCells, rng);
+			if (cells.ContainsKey(entrance.OutsideCell))
+			{
+				cells[entrance.OutsideCell] |= entrance.DirFromOutside;
+			}
+		}
+
+		// 3. Grow additional connected tunnels up to TargetCellCount
+		var frontier = new List<(Vector2I Cell, Vector2I LastDir)>();
+		foreach (var existing in cells.Keys)
+		{
+			frontier.Add((existing, Vector2I.Zero));
+		}
+
+		while (cells.Count + reservedCells.Count < targetCells && frontier.Count > 0)
+		{
+			int pickIdx = rng.Randf() < 0.72f ? frontier.Count - 1 : rng.RandiRange(0, frontier.Count - 1);
+			var (current, lastDir) = frontier[pickIdx];
+
+			var candidates = new List<(Vector2I Next, Vector2I Offset, DirMask Dir, DirMask Opp)>();
+			foreach (var d in Directions)
+			{
+				Vector2I next = current + d.Offset;
+				if (!IsInBounds(next, width, height))
+					continue;
+				if (cells.ContainsKey(next) || reservedCells.Contains(next))
+					continue;
+				candidates.Add((next, d.Offset, d.Dir, d.Opposite));
+			}
+
+			if (candidates.Count == 0)
+			{
+				frontier.RemoveAt(pickIdx);
+				continue;
+			}
+
+			var chosen = candidates[rng.RandiRange(0, candidates.Count - 1)];
+			if (lastDir != Vector2I.Zero && rng.Randf() < 0.55f)
+			{
+				foreach (var c in candidates)
+				{
+					if (c.Offset == lastDir)
+					{
+						chosen = c;
+						break;
+					}
+				}
+			}
+
+			cells[current] |= chosen.Dir;
+			cells[chosen.Next] = chosen.Opp;
+			frontier.Add((chosen.Next, chosen.Offset));
+		}
+
+		// 4. Braid extra loops between corridor tiles while preserving enough dead ends to showcase deadend variants
+		var placedKeys = new List<Vector2I>(cells.Keys);
+		foreach (Vector2I cell in placedKeys)
+		{
+			int degree = CountBits(cells[cell]);
+			foreach (var d in Directions)
+			{
+				if ((cells[cell] & d.Dir) != 0)
+					continue;
+
+				Vector2I neighbor = cell + d.Offset;
+				if (!cells.ContainsKey(neighbor))
+					continue;
+
+				float chance = degree == 1 ? Mathf.Min(0.35f, LoopChance + 0.08f) : LoopChance;
+				if (rng.Randf() < chance)
+				{
+					cells[cell] |= d.Dir;
+					cells[neighbor] |= d.Opposite;
+					degree++;
+				}
+			}
+		}
+
+		// 5. Instantiate corridor tiles and the 2x2 landmark room
+		foreach (var kvp in cells)
+		{
+			SpawnTile(kvp.Key, kvp.Value, rng);
+		}
+
+		if (HasLandmark)
+		{
+			SpawnLandmark(LandmarkOrigin, landmarkRotSteps);
+		}
+
+		GD.Print($"[CatacombGenerator] Generated {cells.Count} corridor tiles" +
+			(HasLandmark ? $" + 2x2 BigLandmarkRoom at {LandmarkOrigin} (rot {landmarkRotSteps * 90} deg)" : "") +
+			$" with seed {ActiveSeed}.");
+
+		// 6. Spawn starter flashlight on the floor of the spawn tile
+		if (SpawnStarterFlashlight && FlashlightScene != null)
+		{
+			SpawnStarterFlashlightItem();
+		}
+
+		// 7. Place the player inside the spawn tile once colliders are registered
+		CallDeferred(nameof(PlacePlayerAtSpawn));
+	}
+
+	private void BuildVariantPools()
+	{
+		_oneWayDeadends.Clear();
+		if (LeftLDeadendPiece != null) _oneWayDeadends.Add(new PieceEntry(LeftLDeadendPiece, DirMask.North));
+		if (LeftLRoomDeadendPiece != null) _oneWayDeadends.Add(new PieceEntry(LeftLRoomDeadendPiece, DirMask.North));
+		if (RightLDeadendPiece != null) _oneWayDeadends.Add(new PieceEntry(RightLDeadendPiece, DirMask.East));
+		if (RightLRoomDeadendPiece != null) _oneWayDeadends.Add(new PieceEntry(RightLRoomDeadendPiece, DirMask.East));
+		if (TDeadend4Piece != null) _oneWayDeadends.Add(new PieceEntry(TDeadend4Piece, DirMask.North));
+		if (TDeadend5Piece != null) _oneWayDeadends.Add(new PieceEntry(TDeadend5Piece, DirMask.South));
+
+		_cornerBlockedVariants.Clear();
+		if (TDeadend2Piece != null) _cornerBlockedVariants.Add(new PieceEntry(TDeadend2Piece, DirMask.South | DirMask.West));
+		if (TDeadend3Piece != null) _cornerBlockedVariants.Add(new PieceEntry(TDeadend3Piece, DirMask.North | DirMask.West));
+	}
+
+	private bool TryPickLandmarkPlacement(int width, int height, RandomNumberGenerator rng, out Vector2I chosenOrigin, out int chosenRotSteps)
+	{
+		var validOrigins = new List<Vector2I>();
+		for (int x = 1; x <= width - 3; x++)
+		{
+			for (int y = 1; y <= height - 3; y++)
+			{
+				bool overlapsSpawn =
+					SpawnCell.X >= x && SpawnCell.X <= x + 1 &&
+					SpawnCell.Y >= y && SpawnCell.Y <= y + 1;
+
+				if (!overlapsSpawn)
+				{
+					validOrigins.Add(new Vector2I(x, y));
+				}
+			}
+		}
+
+		if (validOrigins.Count == 0)
+		{
+			chosenOrigin = Vector2I.Zero;
+			chosenRotSteps = 0;
+			return false;
+		}
+
+		chosenOrigin = validOrigins[rng.RandiRange(0, validOrigins.Count - 1)];
+		chosenRotSteps = rng.RandiRange(0, 3);
+		return true;
+	}
+
+	// Base CatacombBigLandmarkRoom.glb (rot = 0) occupies 2x2 cells (0,0)=NW, (1,0)=NE, (0,1)=SW, (1,1)=SE:
+	//   Entrance 1: NE (1,0) opening North (-Z)
+	//   Entrance 2: NW (0,0) opening West (-X)
+	private static List<LandmarkEntrance> GetBigLandmarkEntrances(Vector2I origin, int rotSteps)
+	{
+		var list = new List<LandmarkEntrance>(2);
+		(Vector2I LocalCell, DirMask LocalDir)[] baseEntrances =
+		{
+			(new Vector2I(1, 0), DirMask.North),
+			(new Vector2I(0, 0), DirMask.West)
+		};
+
+		foreach (var e in baseEntrances)
+		{
+			Vector2I rotatedLocal = RotateSubCell2x2Ccw(e.LocalCell, rotSteps);
+			DirMask rotatedDir = RotateMaskCcw(e.LocalDir, rotSteps);
+			Vector2I inside = origin + rotatedLocal;
+			Vector2I outside = inside + DirToOffset(rotatedDir);
+			list.Add(new LandmarkEntrance(inside, outside, rotatedDir, GetOpposite(rotatedDir)));
+		}
+
+		return list;
+	}
+
+	private static Vector2I RotateSubCell2x2Ccw(Vector2I cell, int steps)
+	{
+		Vector2I c = cell;
+		for (int i = 0; i < (steps & 3); i++)
+		{
+			c = new Vector2I(c.Y, 1 - c.X);
+		}
+		return c;
+	}
+
+	private static void CarvePathToTarget(
+		Vector2I start,
+		Vector2I target,
+		int width,
+		int height,
+		Dictionary<Vector2I, DirMask> cells,
+		HashSet<Vector2I> reservedCells,
+		RandomNumberGenerator rng)
+	{
+		if (!IsInBounds(target, width, height) || reservedCells.Contains(target))
+			return;
+
+		var queue = new Queue<Vector2I>();
+		var cameFrom = new Dictionary<Vector2I, (Vector2I Prev, DirMask DirFromPrev, DirMask OppToPrev)>();
+		var visited = new HashSet<Vector2I>();
+
+		foreach (var existing in cells.Keys)
+		{
+			queue.Enqueue(existing);
+			visited.Add(existing);
+		}
+
+		if (visited.Contains(target))
+			return;
+
+		bool found = false;
+		var dirOrder = new List<int> { 0, 1, 2, 3 };
+
+		while (queue.Count > 0)
+		{
+			Vector2I curr = queue.Dequeue();
+			if (curr == target)
+			{
+				found = true;
+				break;
+			}
+
+			for (int i = dirOrder.Count - 1; i > 0; i--)
+			{
+				int j = rng.RandiRange(0, i);
+				(dirOrder[i], dirOrder[j]) = (dirOrder[j], dirOrder[i]);
+			}
+
+			foreach (int idx in dirOrder)
+			{
+				var d = Directions[idx];
+				Vector2I next = curr + d.Offset;
+				if (!IsInBounds(next, width, height) || visited.Contains(next) || reservedCells.Contains(next))
+					continue;
+
+				visited.Add(next);
+				cameFrom[next] = (curr, d.Dir, d.Opposite);
+				queue.Enqueue(next);
+			}
+		}
+
+		if (!found)
+			return;
+
+		Vector2I step = target;
+		while (cameFrom.TryGetValue(step, out var link))
+		{
+			if (!cells.ContainsKey(step))
+				cells[step] = DirMask.None;
+			if (!cells.ContainsKey(link.Prev))
+				cells[link.Prev] = DirMask.None;
+
+			cells[link.Prev] |= link.DirFromPrev;
+			cells[step] |= link.OppToPrev;
+			step = link.Prev;
+		}
+	}
+
+	private void SpawnLandmark(Vector2I origin, int rotSteps)
+	{
+		var pivot = new Node3D
+		{
+			Name = $"Landmark_BigRoom_{origin.X}_{origin.Y}",
+			Position = GridToWorld(origin) + new Vector3(TileSize * 0.5f, 0.0f, TileSize * 0.5f),
+			Rotation = new Vector3(0.0f, rotSteps * Mathf.Pi * 0.5f, 0.0f)
+		};
+
+		Node3D instance = BigLandmarkRoomPiece.Instantiate<Node3D>();
+		instance.Position = new Vector3(1.5625f, 0.0f, 1.5625f);
+		pivot.AddChild(instance);
+		_tilesRoot.AddChild(pivot);
+	}
+
+	private void SpawnTile(Vector2I gridPos, DirMask mask, RandomNumberGenerator rng)
+	{
+		Vector3 worldPos = GridToWorld(gridPos);
+		int openings = CountBits(mask);
+
+		PackedScene scene = null;
+		DirMask baseMask = DirMask.None;
+		DirMask capDirection = DirMask.None;
+
+		switch (openings)
+		{
+			case 4:
+				scene = (gridPos == SpawnCell || rng.Randf() < RoomVariantChance) && BigRoomPiece != null
+					? BigRoomPiece
+					: XPiece;
+				baseMask = DirMask.North | DirMask.East | DirMask.South | DirMask.West;
+				break;
+
+			case 3:
+				scene = rng.Randf() < RoomVariantChance && TRoomPiece != null ? TRoomPiece : TPiece;
+				baseMask = DirMask.North | DirMask.South | DirMask.West;
+				break;
+
+			case 2:
+				bool isStraight = mask == (DirMask.North | DirMask.South) || mask == (DirMask.East | DirMask.West);
+				if (isStraight)
+				{
+					if (TDeadend1Piece != null && rng.Randf() < BlockedAlcoveChance)
+					{
+						scene = TDeadend1Piece;
+						baseMask = DirMask.North | DirMask.South;
+					}
+					else
+					{
+						scene = StraightPiece;
+						baseMask = DirMask.East | DirMask.West;
+					}
+				}
+				else
+				{
+					if (_cornerBlockedVariants.Count > 0 && rng.Randf() < BlockedAlcoveChance)
+					{
+						var pick = _cornerBlockedVariants[rng.RandiRange(0, _cornerBlockedVariants.Count - 1)];
+						scene = pick.Scene;
+						baseMask = pick.BaseMask;
+					}
+					else
+					{
+						scene = rng.Randf() < RoomVariantChance && LRoomPiece != null ? LRoomPiece : LPiece;
+						baseMask = DirMask.North | DirMask.East;
+					}
+				}
+				break;
+
+			case 1:
+				if (_oneWayDeadends.Count > 0)
+				{
+					var pick = _oneWayDeadends[rng.RandiRange(0, _oneWayDeadends.Count - 1)];
+					scene = pick.Scene;
+					baseMask = pick.BaseMask;
+				}
+				else
+				{
+					// Fallback if no deadend GLBs are assigned
+					scene = StraightPiece;
+					baseMask = DirMask.East | DirMask.West;
+					DirMask opposite = GetOpposite(mask);
+					capDirection = opposite;
+					mask |= opposite;
+				}
+				break;
+
+			default:
+				scene = BigRoomPiece ?? XPiece;
+				baseMask = DirMask.North | DirMask.East | DirMask.South | DirMask.West;
+				break;
+		}
+
+		if (scene == null)
+			return;
+
+		int rotSteps = FindRotationSteps(baseMask, mask);
+		Node3D instance = scene.Instantiate<Node3D>();
+		instance.Name = $"Tile_{gridPos.X}_{gridPos.Y}";
+		instance.Position = worldPos;
+		instance.Rotation = new Vector3(0.0f, rotSteps * Mathf.Pi * 0.5f, 0.0f);
+		_tilesRoot.AddChild(instance);
+
+		if (capDirection != DirMask.None)
+		{
+			SpawnDeadEndPlug(worldPos, capDirection);
+		}
+	}
+
+	private void SpawnDeadEndPlug(Vector3 tileWorldPos, DirMask dir)
+	{
+		_plugMaterial ??= new StandardMaterial3D
+		{
+			AlbedoColor = new Color(0.28f, 0.26f, 0.24f),
+			Roughness = 0.95f
+		};
+
+		var body = new StaticBody3D { Name = "DeadEndPlug" };
+		var meshInstance = new MeshInstance3D
+		{
+			Mesh = new BoxMesh { Size = new Vector3(1.25f, 2.0f, 0.16f) },
+			MaterialOverride = _plugMaterial
+		};
+		var collider = new CollisionShape3D
+		{
+			Shape = new BoxShape3D { Size = new Vector3(1.25f, 2.0f, 0.16f) }
+		};
+
+		body.AddChild(meshInstance);
+		body.AddChild(collider);
+
+		float half = TileSize * 0.5f - 0.08f;
+		Vector3 offset = Vector3.Zero;
+		float rotY = 0.0f;
+
+		switch (dir)
+		{
+			case DirMask.North:
+				offset = new Vector3(0.0f, 1.0625f, -half);
+				rotY = 0.0f;
+				break;
+			case DirMask.South:
+				offset = new Vector3(0.0f, 1.0625f, half);
+				rotY = 0.0f;
+				break;
+			case DirMask.East:
+				offset = new Vector3(half, 1.0625f, 0.0f);
+				rotY = Mathf.Pi * 0.5f;
+				break;
+			case DirMask.West:
+				offset = new Vector3(-half, 1.0625f, 0.0f);
+				rotY = Mathf.Pi * 0.5f;
+				break;
+		}
+
+		body.Position = tileWorldPos + offset;
+		body.Rotation = new Vector3(0.0f, rotY, 0.0f);
+		_tilesRoot.AddChild(body);
+	}
+
+	private void SpawnStarterFlashlightItem()
+	{
+		Node3D flashlight = FlashlightScene.Instantiate<Node3D>();
+		flashlight.Name = "StarterFlashlight";
+		flashlight.Position = GridToWorld(SpawnCell) + new Vector3(0.35f, 0.25f, -0.85f);
+		flashlight.Rotation = new Vector3(0.0f, Mathf.DegToRad(22.0f), 0.0f);
+		_tilesRoot.AddChild(flashlight);
+	}
+
+	private void PlacePlayerAtSpawn()
+	{
+		Node3D player = null;
+		if (PlayerPath != null && !PlayerPath.IsEmpty)
+		{
+			player = GetNodeOrNull<Node3D>(PlayerPath);
+		}
+
+		player ??= GetParent()?.GetNodeOrNull<Node3D>("Player3d");
+
+		if (player == null)
+		{
+			GD.PushWarning("[CatacombGenerator] Could not find Player3d node to place inside catacomb.");
+			return;
+		}
+
+		Vector3 spawnWorldPos = GlobalPosition + GridToWorld(SpawnCell) + new Vector3(0.0f, PlayerSpawnHeight, 0.0f);
+		if (player is Player3d playerController)
+		{
+			playerController.TeleportTo(spawnWorldPos);
+		}
+		else
+		{
+			player.GlobalPosition = spawnWorldPos;
+		}
+	}
+
+	public Vector3 GridToWorld(Vector2I gridPos)
+	{
+		float x = (gridPos.X - SpawnCell.X) * TileSize;
+		float z = (gridPos.Y - SpawnCell.Y) * TileSize;
+		return new Vector3(x, 0.0f, z);
+	}
+
+	private void LoadDefaultPiecesIfUnset()
+	{
+		StraightPiece ??= GD.Load<PackedScene>("res://Assets/3d/ProceduralPieces/CatacombStraight.glb");
+		LPiece ??= GD.Load<PackedScene>("res://Assets/3d/ProceduralPieces/CatacombL.glb");
+		LRoomPiece ??= GD.Load<PackedScene>("res://Assets/3d/ProceduralPieces/CatacombLRoom.glb");
+		TPiece ??= GD.Load<PackedScene>("res://Assets/3d/ProceduralPieces/CatacombTCenter.glb");
+		TRoomPiece ??= GD.Load<PackedScene>("res://Assets/3d/ProceduralPieces/CatacombTRoom.glb");
+		XPiece ??= GD.Load<PackedScene>("res://Assets/3d/ProceduralPieces/CatacombX.glb");
+		BigRoomPiece ??= GD.Load<PackedScene>("res://Assets/3d/ProceduralPieces/CatacombBigroom.glb");
+		BigLandmarkRoomPiece ??= GD.Load<PackedScene>("res://Assets/3d/ProceduralPieces/CatacombBigLandmarkRoom.glb");
+
+		LeftLDeadendPiece ??= GD.Load<PackedScene>("res://Assets/3d/ProceduralPieces/CatacombLeftLDeadend.glb");
+		LeftLRoomDeadendPiece ??= GD.Load<PackedScene>("res://Assets/3d/ProceduralPieces/CatacombLeftLRoomDeadend.glb");
+		RightLDeadendPiece ??= GD.Load<PackedScene>("res://Assets/3d/ProceduralPieces/CatacombsRightLDeadend.glb");
+		RightLRoomDeadendPiece ??= GD.Load<PackedScene>("res://Assets/3d/ProceduralPieces/CatacombsRightLRoomDeadend.glb");
+		TDeadend1Piece ??= GD.Load<PackedScene>("res://Assets/3d/ProceduralPieces/CatacombTDeadend1.glb");
+		TDeadend2Piece ??= GD.Load<PackedScene>("res://Assets/3d/ProceduralPieces/CatacombTDeadend2.glb");
+		TDeadend3Piece ??= GD.Load<PackedScene>("res://Assets/3d/ProceduralPieces/CatacombTDeadend3.glb");
+		TDeadend4Piece ??= GD.Load<PackedScene>("res://Assets/3d/ProceduralPieces/CatacombTDeadend4.glb");
+		TDeadend5Piece ??= GD.Load<PackedScene>("res://Assets/3d/ProceduralPieces/CatacombsTDeadend5.glb");
+
+		FlashlightScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/flashlight.tscn");
+	}
+
+	private static bool IsInBounds(Vector2I p, int width, int height)
+		=> p.X >= 0 && p.X < width && p.Y >= 0 && p.Y < height;
+
+	private static Vector2I DirToOffset(DirMask dir) => dir switch
+	{
+		DirMask.North => new Vector2I(0, -1),
+		DirMask.East => new Vector2I(1, 0),
+		DirMask.South => new Vector2I(0, 1),
+		DirMask.West => new Vector2I(-1, 0),
+		_ => Vector2I.Zero
+	};
+
+	private static int FindRotationSteps(DirMask baseMask, DirMask targetMask)
+	{
+		for (int steps = 0; steps < 4; steps++)
+		{
+			if (RotateMaskCcw(baseMask, steps) == targetMask)
+				return steps;
+		}
+		return 0;
+	}
+
+	// Rotating +90 deg around +Y maps: North(-Z) -> West(-X) -> South(+Z) -> East(+X) -> North(-Z)
+	private static DirMask RotateMaskCcw(DirMask mask, int steps)
+	{
+		DirMask current = mask;
+		for (int i = 0; i < (steps & 3); i++)
+		{
+			DirMask next = DirMask.None;
+			if ((current & DirMask.North) != 0) next |= DirMask.West;
+			if ((current & DirMask.West) != 0)  next |= DirMask.South;
+			if ((current & DirMask.South) != 0) next |= DirMask.East;
+			if ((current & DirMask.East) != 0)  next |= DirMask.North;
+			current = next;
+		}
+		return current;
+	}
+
+	private static DirMask GetOpposite(DirMask dir) => dir switch
+	{
+		DirMask.North => DirMask.South,
+		DirMask.South => DirMask.North,
+		DirMask.East => DirMask.West,
+		DirMask.West => DirMask.East,
+		_ => DirMask.None
+	};
+
+	private static int CountBits(DirMask mask)
+	{
+		int v = (int)mask;
+		int count = 0;
+		while (v != 0)
+		{
+			count += v & 1;
+			v >>= 1;
+		}
+		return count;
+	}
+}

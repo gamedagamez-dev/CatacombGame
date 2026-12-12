@@ -1,0 +1,142 @@
+using Godot;
+using System;
+
+public partial class Flashlight : RigidBody3D
+{
+	[ExportGroup("Light & Battery")]
+	[Export] public bool StartOn = true;
+	[Export] public float MaxBatterySeconds = 240.0f;
+	[Export] public float FullLightEnergy = 5.5f;
+	[Export] public float FullAmbientFillEnergy = 0.055f;
+	[Export] public float LowBatteryThreshold = 0.25f;
+	[Export] public float CriticalBatteryThreshold = 0.08f;
+
+	public bool IsOn { get; private set; }
+	public float BatteryNormalized => MaxBatterySeconds > 0.0f ? _battery / MaxBatterySeconds : 0.0f;
+
+	private SpotLight3D _spotLight;
+	private OmniLight3D _ambientFillLight;
+	private MeshInstance3D _lensMesh;
+	private StandardMaterial3D _lensMaterial;
+
+	private float _battery;
+	private float _flickerTimer;
+	private float _flickerMultiplier = 1.0f;
+	private readonly RandomNumberGenerator _rng = new();
+
+	public override void _Ready()
+	{
+		_rng.Randomize();
+		ContinuousCd = true;
+
+		_spotLight = GetNode<SpotLight3D>("SpotLight3D");
+		_ambientFillLight = GetNodeOrNull<OmniLight3D>("AmbientFillLight");
+		_lensMesh = GetNodeOrNull<MeshInstance3D>("LensMesh");
+
+		if (_lensMesh != null)
+		{
+			_lensMaterial = new StandardMaterial3D
+			{
+				AlbedoColor = new Color(0.95f, 0.92f, 0.82f),
+				EmissionEnabled = true,
+				Emission = new Color(1.0f, 0.94f, 0.8f),
+				EmissionEnergyMultiplier = 2.0f,
+				Roughness = 0.2f
+			};
+			_lensMesh.MaterialOverride = _lensMaterial;
+		}
+
+		_battery = MaxBatterySeconds;
+		IsOn = StartOn;
+		ApplyLightVisuals(IsOn && _battery > 0.0f ? FullLightEnergy : 0.0f);
+	}
+
+	public override void _PhysicsProcess(double delta)
+	{
+		float dt = (float)delta;
+
+		if (!IsOn || _battery <= 0.0f)
+		{
+			ApplyLightVisuals(0.0f);
+			return;
+		}
+
+		_battery = Mathf.Max(0.0f, _battery - dt);
+		float ratio = BatteryNormalized;
+
+		if (_battery <= 0.0f)
+		{
+			IsOn = false;
+			ApplyLightVisuals(0.0f);
+			return;
+		}
+
+		// Diegetic dimming & irregular flicker as battery runs low
+		float baseEnergy = FullLightEnergy;
+		if (ratio < LowBatteryThreshold)
+		{
+			float lowT = ratio / LowBatteryThreshold; // 1 -> 0
+			baseEnergy = FullLightEnergy * Mathf.Lerp(0.35f, 1.0f, lowT);
+
+			_flickerTimer -= dt;
+			if (_flickerTimer <= 0.0f)
+			{
+				bool critical = ratio < CriticalBatteryThreshold;
+				if (_rng.Randf() < (critical ? 0.45f : 0.22f))
+				{
+					_flickerMultiplier = critical ? _rng.RandfRange(0.05f, 0.4f) : _rng.RandfRange(0.45f, 0.85f);
+					_flickerTimer = _rng.RandfRange(0.03f, 0.11f);
+				}
+				else
+				{
+					_flickerMultiplier = 1.0f;
+					_flickerTimer = critical ? _rng.RandfRange(0.08f, 0.35f) : _rng.RandfRange(0.25f, 1.1f);
+				}
+			}
+		}
+		else
+		{
+			_flickerMultiplier = 1.0f;
+		}
+
+		ApplyLightVisuals(baseEnergy * _flickerMultiplier);
+	}
+
+	public void Toggle()
+	{
+		if (!IsOn && _battery <= 0.0f)
+			return;
+
+		IsOn = !IsOn;
+		ApplyLightVisuals(IsOn ? FullLightEnergy : 0.0f);
+	}
+
+	public void Recharge(float seconds)
+	{
+		_battery = Mathf.Clamp(_battery + seconds, 0.0f, MaxBatterySeconds);
+	}
+
+	private void ApplyLightVisuals(float energy)
+	{
+		float normalized = energy / Mathf.Max(0.01f, FullLightEnergy);
+		bool lit = energy > 0.01f;
+
+		if (_spotLight != null)
+		{
+			_spotLight.Visible = lit;
+			_spotLight.LightEnergy = energy;
+		}
+
+		if (_ambientFillLight != null)
+		{
+			_ambientFillLight.Visible = lit;
+			_ambientFillLight.LightEnergy = normalized * FullAmbientFillEnergy;
+		}
+
+		if (_lensMaterial != null)
+		{
+			_lensMaterial.EmissionEnabled = lit;
+			_lensMaterial.EmissionEnergyMultiplier = normalized * 2.5f;
+		}
+	}
+}

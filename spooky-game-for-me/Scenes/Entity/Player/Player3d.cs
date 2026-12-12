@@ -3,10 +3,18 @@ using System;
 
 public partial class Player3d : RigidBody3D
 {
+	public enum PlayerStance
+	{
+		Standing,
+		Crouching,
+		Prone
+	}
+
 	[ExportGroup("Movement")]
 	[Export] public float WalkSpeed = 3.6f;
 	[Export] public float SprintSpeed = 5.8f;
-	[Export] public float CrouchSpeed = 2.0f;
+	[Export] public float CrouchSpeed = 1.45f;
+	[Export] public float ProneSpeed = 0.72f;
 	[Export] public float GroundAcceleration = 28.0f;
 	[Export] public float GroundDeceleration = 24.0f;
 	[Export] public float AirAcceleration = 6.0f;
@@ -19,33 +27,54 @@ public partial class Player3d : RigidBody3D
 	[Export] public float StaminaRegenPerSecond = 14.0f;
 	[Export] public float StaminaRegenDelay = 1.25f;
 
-	[ExportGroup("Crouch")]
+	[ExportGroup("Stances (Crouch & Prone)")]
 	[Export] public float StandingHeight = 1.8f;
-	[Export] public float CrouchHeight = 1.1f;
+	[Export] public float StandingRadius = 0.38f;
 	[Export] public float StandingHeadOffset = 0.65f;
-	[Export] public float CrouchHeadOffset = 0.25f;
-	[Export] public float CrouchLerpSpeed = 10.0f;
+	[Export] public float CrouchHeight = 1.1f;
+	[Export] public float CrouchHeadOffset = 0.22f;
+	[Export] public float CrouchLerpSpeed = 4.6f;
+	[Export] public float ProneHeight = 0.68f;
+	[Export] public float ProneRadius = 0.30f;
+	[Export] public float ProneHeadOffset = -0.06f;
+	[Export] public float ProneLerpSpeed = 2.9f;
 
-	[ExportGroup("Camera & Feel")]
+	[ExportGroup("Camera & Headbob")]
 	[Export] public float MouseSensitivity = 0.0022f;
 	[Export] public float MaxPitchDeg = 85.0f;
 	[Export] public bool HeadbobEnabled = true;
-	[Export] public float HeadbobFrequency = 2.1f;
-	[Export] public float HeadbobAmplitude = 0.045f;
+	[Export] public float WalkBobFrequency = 2.1f;
+	[Export] public float WalkBobAmplitude = 0.042f;
+	[Export] public float SprintBobFrequency = 2.45f;
+	[Export] public float SprintBobAmplitude = 0.034f;
+	[Export] public float SprintShakeIntensity = 1.0f;
+	[Export] public float CrouchBobFrequency = 2.4f;
+	[Export] public float CrouchBobAmplitude = 0.068f;
+	[Export] public float CrouchShakeIntensity = 1.0f;
+	[Export] public float ProneBobFrequency = 3.2f;
+	[Export] public float ProneBobAmplitude = 0.055f;
 
 	[ExportGroup("Physics Grab")]
 	[Export] public float GrabStiffness = 140.0f;
 	[Export] public float GrabDamping = 18.0f;
 	[Export] public float MaxGrabForce = 220.0f;
 	[Export] public float ThrowImpulse = 6.5f;
-	[Export] public float MinGrabDistance = 1.0f;
+	[Export] public float MinGrabDistance = 0.65f;
 	[Export] public float MaxGrabDistance = 2.5f;
+	[Export] public float HeldItemAlignSpeed = 14.0f;
 
-	// Expose normalized stamina for diegetic audio/visual systems (breathing, heartbeat, etc.)
+	[ExportGroup("Debug / Noclip")]
+	[Export] public float NoclipSpeed = 7.5f;
+	[Export] public float NoclipFastMultiplier = 2.5f;
+
+	// Expose state for diegetic audio/visual systems (breathing, heartbeat, footsteps, etc.)
 	public float StaminaNormalized => MaxStamina > 0.0f ? _stamina / MaxStamina : 0.0f;
 	public bool IsGrounded => _isGrounded;
 	public bool IsSprinting => _isSprinting;
-	public bool IsCrouching => _isCrouching;
+	public bool IsCrouching => _stance == PlayerStance.Crouching;
+	public bool IsProne => _stance == PlayerStance.Prone;
+	public PlayerStance CurrentStance => _stance;
+	public bool IsNoclip => _isNoclip;
 	public RigidBody3D HeldBody => _heldBody;
 
 	private Node3D _head;
@@ -64,22 +93,39 @@ public partial class Player3d : RigidBody3D
 	private float _coyoteTimer;
 	private float _jumpBufferTimer;
 	private float _headbobPhase;
+	private float _shakeClock;
+
+	// Physical stance transition shake/impulse state
+	private PlayerStance _stance = PlayerStance.Standing;
+	private bool _proneToggled;
+	private float _stanceTrauma;
+	private float _stanceTransitionTimer;
+	private float _stanceTransitionDuration = 0.45f;
+	private float _stanceRollImpulse;
+	private float _stancePitchImpulse;
+	private float _stanceDropImpulse;
+	private float _stanceShakeSign = 1.0f;
+
+	private float _camPitchOffset;
+	private float _camRollOffset;
 
 	private bool _isGrounded;
 	private bool _isSprinting;
-	private bool _isCrouching;
+	private bool _isNoclip;
 	private bool _exhausted;
 	private Vector3 _groundNormal = Vector3.Up;
 
 	private RigidBody3D _heldBody;
 	private float _heldDistance = 1.6f;
+	private float _heldStuckTimer;
 
 	public override void _Ready()
 	{
-		EnsureDefaultInputActions();
-
 		LockRotation = true;
 		ContinuousCd = true;
+		CanSleep = false;
+		ContactMonitor = true;
+		MaxContactsReported = 8;
 
 		_head = GetNode<Node3D>("Head");
 		_camera = GetNode<Camera3D>("Head/Camera3D");
@@ -95,6 +141,46 @@ public partial class Player3d : RigidBody3D
 		Input.MouseMode = Input.MouseModeEnum.Captured;
 	}
 
+	public void TeleportTo(Vector3 worldPosition)
+	{
+		LinearVelocity = Vector3.Zero;
+		AngularVelocity = Vector3.Zero;
+		Transform3D targetTransform = GlobalTransform;
+		targetTransform.Origin = worldPosition;
+		GlobalTransform = targetTransform;
+		PhysicsServer3D.BodySetState(GetRid(), PhysicsServer3D.BodyState.Transform, targetTransform);
+		PhysicsServer3D.BodySetState(GetRid(), PhysicsServer3D.BodyState.LinearVelocity, Vector3.Zero);
+		PhysicsServer3D.BodySetState(GetRid(), PhysicsServer3D.BodyState.AngularVelocity, Vector3.Zero);
+	}
+
+	public void ToggleNoclip()
+	{
+		_isNoclip = !_isNoclip;
+
+		if (_isNoclip)
+		{
+			ReleaseGrabbedBody();
+			Freeze = true;
+			_collisionShape.Disabled = true;
+			LinearVelocity = Vector3.Zero;
+			AngularVelocity = Vector3.Zero;
+			_isGrounded = false;
+			_isSprinting = false;
+			_proneToggled = false;
+			_stance = PlayerStance.Standing;
+			_camPitchOffset = 0.0f;
+			_camRollOffset = 0.0f;
+			_camera.Rotation = new Vector3(_pitch, 0.0f, 0.0f);
+		}
+		else
+		{
+			_collisionShape.Disabled = false;
+			Freeze = false;
+			LinearVelocity = Vector3.Zero;
+			AngularVelocity = Vector3.Zero;
+		}
+	}
+
 	public override void _UnhandledInput(InputEvent @event)
 	{
 		if (@event is InputEventMouseMotion motion && Input.MouseMode == Input.MouseModeEnum.Captured)
@@ -107,7 +193,7 @@ public partial class Player3d : RigidBody3D
 			);
 
 			_head.Rotation = new Vector3(0.0f, _yaw, 0.0f);
-			_camera.Rotation = new Vector3(_pitch, 0.0f, 0.0f);
+			ApplyCameraRotation();
 		}
 		else if (@event.IsActionPressed("ui_cancel"))
 		{
@@ -121,6 +207,30 @@ public partial class Player3d : RigidBody3D
 			return;
 		}
 
+		if (@event.IsActionPressed("noclip"))
+		{
+			ToggleNoclip();
+			return;
+		}
+
+		if (_isNoclip)
+			return;
+
+		if (@event.IsActionPressed("prone"))
+		{
+			_proneToggled = !_proneToggled;
+		}
+		else if (@event.IsActionPressed("jump") && _proneToggled)
+		{
+			// Pressing jump while prone gets you back up instead of jumping from your belly
+			_proneToggled = false;
+		}
+		else if (@event.IsActionPressed("crouch") && _proneToggled)
+		{
+			// Pressing crouch while prone transitions up to crouch
+			_proneToggled = false;
+		}
+
 		if (@event.IsActionPressed("interact"))
 		{
 			if (_heldBody != null)
@@ -128,18 +238,25 @@ public partial class Player3d : RigidBody3D
 			else
 				TryGrabBody();
 		}
+		else if (@event.IsActionPressed("use_item") && _heldBody is Flashlight heldFlashlight)
+		{
+			heldFlashlight.Toggle();
+		}
 		else if (@event.IsActionPressed("throw") && _heldBody != null)
 		{
 			ThrowGrabbedBody();
 		}
-		else if (_heldBody != null && @event is InputEventMouseButton wheel && wheel.Pressed)
+		else if (_heldBody != null && @event.IsActionPressed("grab_push"))
 		{
-			if (wheel.ButtonIndex == MouseButton.WheelUp)
-				_heldDistance = Mathf.Clamp(_heldDistance + 0.15f, MinGrabDistance, MaxGrabDistance);
-			else if (wheel.ButtonIndex == MouseButton.WheelDown)
-				_heldDistance = Mathf.Clamp(_heldDistance - 0.15f, MinGrabDistance, MaxGrabDistance);
-
-			_grabTarget.Position = new Vector3(0.0f, 0.0f, -_heldDistance);
+			_heldDistance = Mathf.Clamp(_heldDistance + 0.15f, MinGrabDistance, MaxGrabDistance);
+			Vector3 pos = _grabTarget.Position;
+			_grabTarget.Position = new Vector3(pos.X, pos.Y, -_heldDistance);
+		}
+		else if (_heldBody != null && @event.IsActionPressed("grab_pull"))
+		{
+			_heldDistance = Mathf.Clamp(_heldDistance - 0.15f, MinGrabDistance, MaxGrabDistance);
+			Vector3 pos = _grabTarget.Position;
+			_grabTarget.Position = new Vector3(pos.X, pos.Y, -_heldDistance);
 		}
 	}
 
@@ -147,16 +264,44 @@ public partial class Player3d : RigidBody3D
 	{
 		float dt = (float)delta;
 
+		if (_isNoclip)
+		{
+			UpdateNoclip(dt);
+			return;
+		}
+
+		_shakeClock += dt;
 		UpdateGroundState();
 		UpdateTimers(dt);
-		UpdateCrouch(dt);
+		UpdateStance(dt);
 		UpdateStamina(dt);
-		UpdateHeadbob(dt);
-		UpdateGrabbedBody();
+		UpdateHeadbobAndCameraShake(dt);
+		UpdateGrabbedBody(dt);
+	}
+
+	private void UpdateNoclip(float dt)
+	{
+		Vector2 inputDir = Input.GetVector("move_left", "move_right", "move_forward", "move_backward");
+		Basis camBasis = _camera.GlobalTransform.Basis;
+
+		Vector3 moveDir = camBasis * new Vector3(inputDir.X, 0.0f, inputDir.Y);
+		if (Input.IsActionPressed("jump"))
+			moveDir.Y += 1.0f;
+		if (Input.IsActionPressed("crouch"))
+			moveDir.Y -= 1.0f;
+
+		if (moveDir.LengthSquared() > 0.0001f)
+			moveDir = moveDir.Normalized();
+
+		float speed = Input.IsActionPressed("sprint") ? NoclipSpeed * NoclipFastMultiplier : NoclipSpeed;
+		GlobalPosition += moveDir * speed * dt;
 	}
 
 	public override void _IntegrateForces(PhysicsDirectBodyState3D state)
 	{
+		if (_isNoclip)
+			return;
+
 		float dt = state.Step;
 
 		Vector2 inputDir = Input.GetVector("move_left", "move_right", "move_forward", "move_backward");
@@ -165,11 +310,16 @@ public partial class Player3d : RigidBody3D
 		if (wishDir.LengthSquared() > 0.0001f)
 			wishDir = wishDir.Normalized();
 
-		float targetSpeed = WalkSpeed;
-		if (_isCrouching)
-			targetSpeed = CrouchSpeed;
-		else if (_isSprinting)
-			targetSpeed = SprintSpeed;
+		float targetSpeed = _stance switch
+		{
+			PlayerStance.Prone => ProneSpeed,
+			PlayerStance.Crouching => CrouchSpeed,
+			_ => _isSprinting ? SprintSpeed : WalkSpeed
+		};
+
+		// Slow movement slightly during the physical effort of dropping/rising into prone
+		if (_stanceTransitionTimer > 0.0f && _stance == PlayerStance.Prone)
+			targetSpeed *= 0.65f;
 
 		Vector3 currentVel = state.LinearVelocity;
 		Vector3 horizontalVel = new Vector3(currentVel.X, 0.0f, currentVel.Z);
@@ -181,6 +331,26 @@ public partial class Player3d : RigidBody3D
 			Vector3 slopeDir = desiredHorizontalVel.Slide(_groundNormal);
 			if (wishDir.LengthSquared() > 0.0001f)
 				desiredHorizontalVel = slopeDir.Normalized() * targetSpeed;
+		}
+
+		// Slide desired velocity along wall contacts so diagonal movement glides instead of stalling
+		float maxSlopeRad = Mathf.DegToRad(MaxSlopeAngleDeg);
+		int contactCount = state.GetContactCount();
+		for (int i = 0; i < contactCount; i++)
+		{
+			Vector3 normal = state.GetContactLocalNormal(i);
+			if (normal.AngleTo(Vector3.Up) > maxSlopeRad && Mathf.Abs(normal.Y) < 0.5f)
+			{
+				Vector3 wallNormal = new Vector3(normal.X, 0.0f, normal.Z);
+				if (wallNormal.LengthSquared() > 0.0001f)
+				{
+					wallNormal = wallNormal.Normalized();
+					if (desiredHorizontalVel.Dot(wallNormal) < 0.0f)
+					{
+						desiredHorizontalVel = desiredHorizontalVel.Slide(wallNormal);
+					}
+				}
+			}
 		}
 
 		float accel = _isGrounded
@@ -195,7 +365,7 @@ public partial class Player3d : RigidBody3D
 		// Preserve vertical velocity unless jumping
 		state.ApplyCentralImpulse(new Vector3(velDelta.X, 0.0f, velDelta.Z) * Mass);
 
-		if (_jumpBufferTimer > 0.0f && _coyoteTimer > 0.0f && !_isCrouching)
+		if (_jumpBufferTimer > 0.0f && _coyoteTimer > 0.0f && _stance == PlayerStance.Standing)
 		{
 			float jumpDeltaY = JumpVelocity - currentVel.Y;
 			state.ApplyCentralImpulse(new Vector3(0.0f, jumpDeltaY * Mass, 0.0f));
@@ -234,29 +404,112 @@ public partial class Player3d : RigidBody3D
 		else
 			_coyoteTimer = Mathf.Max(0.0f, _coyoteTimer - dt);
 
-		if (Input.IsActionJustPressed("jump"))
+		if (Input.IsActionJustPressed("jump") && _stance == PlayerStance.Standing)
 			_jumpBufferTimer = 0.12f;
 		else
 			_jumpBufferTimer = Mathf.Max(0.0f, _jumpBufferTimer - dt);
 	}
 
-	private void UpdateCrouch(float dt)
+	private void UpdateStance(float dt)
 	{
-		bool wantsCrouch = Input.IsActionPressed("crouch");
-		if (!wantsCrouch && _isCrouching)
+		PlayerStance desiredStance = PlayerStance.Standing;
+		if (_proneToggled)
+			desiredStance = PlayerStance.Prone;
+		else if (Input.IsActionPressed("crouch"))
+			desiredStance = PlayerStance.Crouching;
+
+		// Enforce ceiling headroom checks before rising to a taller stance
+		PlayerStance resolvedStance = desiredStance;
+		if (desiredStance == PlayerStance.Standing && _stance != PlayerStance.Standing)
 		{
-			_headroomCast.ForceShapecastUpdate();
-			if (_headroomCast.IsColliding())
-				wantsCrouch = true;
+			if (!HasHeadroomForHeight(StandingHeight))
+			{
+				resolvedStance = (_stance == PlayerStance.Prone && !HasHeadroomForHeight(CrouchHeight))
+					? PlayerStance.Prone
+					: PlayerStance.Crouching;
+			}
+		}
+		else if (desiredStance == PlayerStance.Crouching && _stance == PlayerStance.Prone)
+		{
+			if (!HasHeadroomForHeight(CrouchHeight))
+			{
+				resolvedStance = PlayerStance.Prone;
+			}
 		}
 
-		_isCrouching = wantsCrouch;
+		if (resolvedStance != _stance)
+		{
+			TriggerStanceTransition(_stance, resolvedStance);
+			_stance = resolvedStance;
+		}
 
 		if (_capsuleShape != null)
 		{
-			float targetHeight = _isCrouching ? CrouchHeight : StandingHeight;
-			_capsuleShape.Height = Mathf.Lerp(_capsuleShape.Height, targetHeight, CrouchLerpSpeed * dt);
-			_groundCast.Position = new Vector3(0.0f, -_capsuleShape.Height * 0.5f + 0.34f, 0.0f);
+			float targetHeight = _stance switch
+			{
+				PlayerStance.Prone => ProneHeight,
+				PlayerStance.Crouching => CrouchHeight,
+				_ => StandingHeight
+			};
+			float targetRadius = _stance == PlayerStance.Prone ? ProneRadius : StandingRadius;
+			float lerpSpeed = (_stance == PlayerStance.Prone || _capsuleShape.Height < CrouchHeight - 0.05f)
+				? ProneLerpSpeed
+				: CrouchLerpSpeed;
+
+			_capsuleShape.Radius = Mathf.Lerp(_capsuleShape.Radius, targetRadius, lerpSpeed * dt);
+			float minAllowedHeight = _capsuleShape.Radius * 2.0f + 0.02f;
+			_capsuleShape.Height = Mathf.Max(
+				minAllowedHeight,
+				Mathf.Lerp(_capsuleShape.Height, targetHeight, lerpSpeed * dt)
+			);
+
+			float groundSphereRadius = 0.32f;
+			_groundCast.Position = new Vector3(0.0f, -_capsuleShape.Height * 0.5f + groundSphereRadius + 0.02f, 0.0f);
+		}
+	}
+
+	private bool HasHeadroomForHeight(float targetHeight)
+	{
+		if (_capsuleShape == null)
+			return true;
+
+		float currentHalfH = _capsuleShape.Height * 0.5f;
+		float extraNeeded = targetHeight - _capsuleShape.Height;
+		if (extraNeeded <= 0.02f)
+			return true;
+
+		_headroomCast.Position = new Vector3(0.0f, currentHalfH - 0.25f, 0.0f);
+		_headroomCast.TargetPosition = new Vector3(0.0f, extraNeeded + 0.05f, 0.0f);
+		_headroomCast.ForceShapecastUpdate();
+		return !_headroomCast.IsColliding();
+	}
+
+	private void TriggerStanceTransition(PlayerStance from, PlayerStance to)
+	{
+		// Alternate subtle left/right shoulder weight-shift so repeated crouches don't feel robotic
+		_stanceShakeSign = -_stanceShakeSign;
+
+		bool goingDown = (int)to > (int)from;
+		bool involvesProne = from == PlayerStance.Prone || to == PlayerStance.Prone;
+
+		if (involvesProne)
+		{
+			_stanceTransitionDuration = goingDown ? 0.65f : 0.72f;
+			_stanceTransitionTimer = _stanceTransitionDuration;
+			_stanceTrauma = goingDown ? 1.0f : 0.85f;
+			// Dropping onto knees then stomach pitches forward and lurches sideways; pushing up braces a hand
+			_stancePitchImpulse = goingDown ? Mathf.DegToRad(-7.5f) : Mathf.DegToRad(-5.5f);
+			_stanceRollImpulse = _stanceShakeSign * Mathf.DegToRad(goingDown ? 6.2f : 5.2f);
+			_stanceDropImpulse = goingDown ? -0.14f : -0.08f;
+		}
+		else
+		{
+			_stanceTransitionDuration = goingDown ? 0.42f : 0.46f;
+			_stanceTransitionTimer = _stanceTransitionDuration;
+			_stanceTrauma = goingDown ? 0.62f : 0.52f;
+			_stancePitchImpulse = goingDown ? Mathf.DegToRad(-4.2f) : Mathf.DegToRad(-2.8f);
+			_stanceRollImpulse = _stanceShakeSign * Mathf.DegToRad(goingDown ? 3.6f : 3.0f);
+			_stanceDropImpulse = goingDown ? -0.075f : -0.045f;
 		}
 	}
 
@@ -264,7 +517,7 @@ public partial class Player3d : RigidBody3D
 	{
 		Vector2 inputDir = Input.GetVector("move_left", "move_right", "move_forward", "move_backward");
 		bool moving = inputDir.LengthSquared() > 0.01f;
-		bool wantsSprint = Input.IsActionPressed("sprint") && moving && !_isCrouching && _isGrounded;
+		bool wantsSprint = Input.IsActionPressed("sprint") && moving && _stance == PlayerStance.Standing && _isGrounded;
 
 		if (_exhausted && _stamina >= MaxStamina * 0.25f)
 			_exhausted = false;
@@ -287,29 +540,113 @@ public partial class Player3d : RigidBody3D
 		}
 	}
 
-	private void UpdateHeadbob(float dt)
+	private void UpdateHeadbobAndCameraShake(float dt)
 	{
-		float targetBaseY = _isCrouching ? CrouchHeadOffset : StandingHeadOffset;
-		Vector3 headPos = _head.Position;
-
-		if (HeadbobEnabled && _isGrounded)
+		float targetBaseY = _stance switch
 		{
-			float horizSpeed = new Vector2(LinearVelocity.X, LinearVelocity.Z).Length();
-			if (horizSpeed > 0.35f)
+			PlayerStance.Prone => ProneHeadOffset,
+			PlayerStance.Crouching => CrouchHeadOffset,
+			_ => StandingHeadOffset
+		};
+
+		float heightLerpSpeed = _stance == PlayerStance.Prone ? ProneLerpSpeed : CrouchLerpSpeed;
+		float bobOffsetX = 0.0f;
+		float bobOffsetY = 0.0f;
+		float targetPitchShake = 0.0f;
+		float targetRollShake = 0.0f;
+
+		float horizSpeed = new Vector2(LinearVelocity.X, LinearVelocity.Z).Length();
+		if (HeadbobEnabled && _isGrounded && horizSpeed > 0.2f)
+		{
+			if (_isSprinting)
 			{
-				_headbobPhase += dt * horizSpeed * HeadbobFrequency;
-				float bobY = Mathf.Sin(_headbobPhase) * HeadbobAmplitude;
-				float bobX = Mathf.Cos(_headbobPhase * 0.5f) * HeadbobAmplitude * 0.5f;
-				headPos.Y = Mathf.Lerp(headPos.Y, targetBaseY + bobY, 12.0f * dt);
-				headPos.X = Mathf.Lerp(headPos.X, bobX, 12.0f * dt);
-				_head.Position = headPos;
-				return;
+				// Tense, heavy sprint stride with controlled roll and micro-shake
+				_headbobPhase += dt * horizSpeed * SprintBobFrequency;
+				float stepSin = Mathf.Sin(_headbobPhase);
+				float halfCos = Mathf.Cos(_headbobPhase * 0.5f);
+				float grit = Mathf.Sin(_shakeClock * 23.0f) * 0.5f + Mathf.Cos(_shakeClock * 37.0f) * 0.5f;
+				float s = SprintShakeIntensity;
+
+				bobOffsetY = (stepSin * SprintBobAmplitude + Mathf.Abs(stepSin) * -0.010f) * s;
+				bobOffsetX = (halfCos * SprintBobAmplitude * 0.72f + grit * 0.006f) * s;
+				targetRollShake = (halfCos * Mathf.DegToRad(1.75f) + grit * Mathf.DegToRad(0.45f)) * s;
+				targetPitchShake = (Mathf.Sin(_headbobPhase - 0.55f) * Mathf.DegToRad(1.1f) + grit * Mathf.DegToRad(0.32f)) * s;
+			}
+			else if (_stance == PlayerStance.Crouching)
+			{
+				// Shaky, tense, off-balance duck-walk through cramped corridors
+				_headbobPhase += dt * Mathf.Max(horizSpeed, 0.9f) * CrouchBobFrequency * 1.45f;
+				float stepSin = Mathf.Sin(_headbobPhase);
+				float halfCos = Mathf.Cos(_headbobPhase * 0.5f);
+				float tremor = Mathf.Sin(_shakeClock * 17.5f) * 0.6f + Mathf.Cos(_shakeClock * 29.0f) * 0.4f;
+				float c = CrouchShakeIntensity;
+
+				bobOffsetY = (stepSin * CrouchBobAmplitude + tremor * 0.012f) * c;
+				bobOffsetX = (halfCos * CrouchBobAmplitude * 1.1f + tremor * 0.016f) * c;
+				targetRollShake = (halfCos * Mathf.DegToRad(2.8f) + tremor * Mathf.DegToRad(1.1f)) * c;
+				targetPitchShake = (Mathf.Cos(_headbobPhase) * Mathf.DegToRad(1.4f) + tremor * Mathf.DegToRad(0.7f)) * c;
+			}
+			else if (_stance == PlayerStance.Prone)
+			{
+				// Heavy elbow-crawl rocking with gritty floor-scrape jitter
+				_headbobPhase += dt * Mathf.Max(horizSpeed, 0.55f) * ProneBobFrequency * 2.0f;
+				float crawlPull = Mathf.Sin(_headbobPhase);
+				float sideRock = Mathf.Cos(_headbobPhase * 0.5f);
+				float scrape = Mathf.Sin(_shakeClock * 19.0f) * 0.55f + Mathf.Cos(_shakeClock * 31.0f) * 0.45f;
+
+				bobOffsetY = crawlPull * ProneBobAmplitude * 0.75f + scrape * 0.008f;
+				bobOffsetX = sideRock * ProneBobAmplitude * 1.25f + scrape * 0.012f;
+				targetRollShake = sideRock * Mathf.DegToRad(4.8f) + scrape * Mathf.DegToRad(1.2f);
+				targetPitchShake = crawlPull * Mathf.DegToRad(1.9f) + scrape * Mathf.DegToRad(0.65f);
+			}
+			else
+			{
+				// Standard grounded walk bob
+				_headbobPhase += dt * horizSpeed * WalkBobFrequency;
+				bobOffsetY = Mathf.Sin(_headbobPhase) * WalkBobAmplitude;
+				bobOffsetX = Mathf.Cos(_headbobPhase * 0.5f) * WalkBobAmplitude * 0.55f;
+				targetRollShake = Mathf.Cos(_headbobPhase * 0.5f) * Mathf.DegToRad(0.65f);
 			}
 		}
 
-		headPos.Y = Mathf.Lerp(headPos.Y, targetBaseY, CrouchLerpSpeed * dt);
-		headPos.X = Mathf.Lerp(headPos.X, 0.0f, 10.0f * dt);
+		// Layer physical stance-transition drop/push-off shake on top
+		float transitionOffsetY = 0.0f;
+		float transitionOffsetX = 0.0f;
+		if (_stanceTransitionTimer > 0.0f)
+		{
+			_stanceTransitionTimer = Mathf.Max(0.0f, _stanceTransitionTimer - dt);
+			float progress = 1.0f - (_stanceTransitionTimer / Mathf.Max(0.01f, _stanceTransitionDuration));
+			float envelope = Mathf.Sin(progress * Mathf.Pi) * _stanceTrauma;
+
+			// Multi-beat damped shudder (feels like knees/hands shifting weight against stone)
+			float multiBeat = Mathf.Sin(progress * Mathf.Pi * 3.0f);
+			float jitter = Mathf.Sin(_shakeClock * 26.0f) * 0.55f + Mathf.Cos(_shakeClock * 41.0f) * 0.45f;
+
+			transitionOffsetY = _stanceDropImpulse * envelope + jitter * 0.018f * envelope;
+			transitionOffsetX = _stanceShakeSign * 0.045f * envelope * (0.6f + 0.4f * multiBeat) + jitter * 0.014f * envelope;
+
+			targetPitchShake += _stancePitchImpulse * envelope + jitter * Mathf.DegToRad(1.6f) * envelope;
+			targetRollShake += _stanceRollImpulse * envelope * (0.7f + 0.3f * multiBeat) + jitter * Mathf.DegToRad(1.9f) * envelope;
+		}
+		else
+		{
+			_stanceTrauma = Mathf.Max(0.0f, _stanceTrauma - dt * 2.5f);
+		}
+
+		Vector3 headPos = _head.Position;
+		headPos.Y = Mathf.Lerp(headPos.Y, targetBaseY + bobOffsetY + transitionOffsetY, heightLerpSpeed * 1.45f * dt);
+		headPos.X = Mathf.Lerp(headPos.X, bobOffsetX + transitionOffsetX, 12.0f * dt);
 		_head.Position = headPos;
+
+		_camPitchOffset = Mathf.Lerp(_camPitchOffset, targetPitchShake, 14.0f * dt);
+		_camRollOffset = Mathf.Lerp(_camRollOffset, targetRollShake, 14.0f * dt);
+		ApplyCameraRotation();
+	}
+
+	private void ApplyCameraRotation()
+	{
+		float totalPitch = Mathf.Clamp(_pitch + _camPitchOffset, Mathf.DegToRad(-89.0f), Mathf.DegToRad(89.0f));
+		_camera.Rotation = new Vector3(totalPitch, 0.0f, _camRollOffset);
 	}
 
 	private void TryGrabBody()
@@ -321,39 +658,151 @@ public partial class Player3d : RigidBody3D
 		if (_grabRay.GetCollider() is RigidBody3D body && body != this)
 		{
 			_heldBody = body;
-			_heldDistance = Mathf.Clamp(
-				GlobalPosition.DistanceTo(_grabRay.GetCollisionPoint()),
-				MinGrabDistance,
-				MaxGrabDistance
-			);
-			_grabTarget.Position = new Vector3(0.0f, 0.0f, -_heldDistance);
+			_heldStuckTimer = 0.0f;
+			AddCollisionExceptionWith(_heldBody);
+			if (body is Flashlight)
+			{
+				_heldDistance = 0.58f;
+				_grabTarget.Position = new Vector3(0.18f, -0.16f, -_heldDistance);
+			}
+			else
+			{
+				_heldDistance = Mathf.Clamp(
+					GlobalPosition.DistanceTo(_grabRay.GetCollisionPoint()),
+					MinGrabDistance,
+					MaxGrabDistance
+				);
+				_grabTarget.Position = new Vector3(0.0f, 0.0f, -_heldDistance);
+			}
 		}
 	}
 
-	private void UpdateGrabbedBody()
+	private void UpdateGrabbedBody(float dt)
 	{
 		if (_heldBody == null)
 			return;
 
-		if (!IsInstanceValid(_heldBody) || _heldBody.GlobalPosition.DistanceTo(_grabTarget.GlobalPosition) > 3.2f)
+		if (!IsInstanceValid(_heldBody))
+		{
+			ReleaseGrabbedBody();
+			return;
+		}
+
+		if (_heldBody is Flashlight)
+		{
+			UpdateHeldFlashlight(dt);
+			return;
+		}
+
+		if (_heldBody.GlobalPosition.DistanceTo(_grabTarget.GlobalPosition) > 3.2f)
 		{
 			ReleaseGrabbedBody();
 			return;
 		}
 
 		Vector3 toTarget = _grabTarget.GlobalPosition - _heldBody.GlobalPosition;
-		Vector3 force = toTarget * GrabStiffness - _heldBody.LinearVelocity * GrabDamping;
+		Vector3 relativeVel = _heldBody.LinearVelocity - LinearVelocity;
+		Vector3 force = toTarget * GrabStiffness - relativeVel * GrabDamping;
 		if (force.Length() > MaxGrabForce)
 			force = force.Normalized() * MaxGrabForce;
 
 		_heldBody.ApplyCentralForce(force);
-		// Gently damp angular spin while holding so objects stay manageable
+		// Gently damp angular spin while holding general physics props
 		_heldBody.AngularVelocity *= 0.85f;
+	}
+
+	private void UpdateHeldFlashlight(float dt)
+	{
+		Vector3 camPos = _camera.GlobalPosition;
+		Vector3 safeTarget = GetSafeHoldPosition(camPos, _grabTarget.GlobalPosition, 0.18f);
+		float distToTarget = _heldBody.GlobalPosition.DistanceTo(safeTarget);
+		bool blockedByWall = IsLineBlocked(camPos, _heldBody.GlobalPosition);
+
+		if (blockedByWall || distToTarget > 0.65f)
+		{
+			_heldStuckTimer += dt;
+		}
+		else
+		{
+			_heldStuckTimer = 0.0f;
+		}
+
+		// If the flashlight snagged behind a corner or fell far behind, pull it safely back into hand
+		if ((blockedByWall && _heldStuckTimer >= 0.16f) || distToTarget > 1.35f || _heldStuckTimer >= 0.45f)
+		{
+			Transform3D recovered = new Transform3D(_camera.GlobalTransform.Basis, safeTarget);
+			_heldBody.GlobalTransform = recovered;
+			PhysicsServer3D.BodySetState(_heldBody.GetRid(), PhysicsServer3D.BodyState.Transform, recovered);
+			PhysicsServer3D.BodySetState(_heldBody.GetRid(), PhysicsServer3D.BodyState.LinearVelocity, LinearVelocity);
+			PhysicsServer3D.BodySetState(_heldBody.GetRid(), PhysicsServer3D.BodyState.AngularVelocity, Vector3.Zero);
+			_heldStuckTimer = 0.0f;
+			return;
+		}
+
+		// When brushing a corner, bias pull slightly toward the player's chest so it slips around the edge
+		Vector3 pullTarget = blockedByWall
+			? safeTarget.Lerp(camPos + new Vector3(0.0f, -0.14f, 0.0f), 0.55f)
+			: safeTarget;
+
+		Vector3 toTarget = pullTarget - _heldBody.GlobalPosition;
+		Vector3 relativeVel = _heldBody.LinearVelocity - LinearVelocity;
+		Vector3 force = toTarget * (GrabStiffness * 1.75f) - relativeVel * (GrabDamping * 1.1f);
+		if (force.Length() > MaxGrabForce)
+			force = force.Normalized() * MaxGrabForce;
+
+		_heldBody.ApplyCentralForce(force);
+
+		// Physically steer the flashlight to aim where the player is looking
+		Quaternion targetRot = _camera.GlobalTransform.Basis.GetRotationQuaternion();
+		Quaternion currentRot = _heldBody.GlobalTransform.Basis.GetRotationQuaternion();
+		Quaternion deltaRot = targetRot * currentRot.Inverse();
+		if (deltaRot.W < 0.0f)
+			deltaRot = -deltaRot;
+
+		float angle = deltaRot.GetAngle();
+		if (angle > 0.001f)
+		{
+			Vector3 axis = deltaRot.GetAxis();
+			_heldBody.AngularVelocity = axis * (angle * HeldItemAlignSpeed);
+		}
+		else
+		{
+			_heldBody.AngularVelocity = Vector3.Zero;
+		}
+	}
+
+	private Vector3 GetSafeHoldPosition(Vector3 from, Vector3 idealTarget, float wallMargin)
+	{
+		var spaceState = GetWorld3D().DirectSpaceState;
+		var query = PhysicsRayQueryParameters3D.Create(from, idealTarget);
+		query.Exclude = new Godot.Collections.Array<Rid> { GetRid(), _heldBody.GetRid() };
+		var hit = spaceState.IntersectRay(query);
+		if (hit.Count > 0)
+		{
+			Vector3 hitPos = (Vector3)hit["position"];
+			Vector3 dir = (idealTarget - from).Normalized();
+			float safeDist = Mathf.Max(0.18f, from.DistanceTo(hitPos) - wallMargin);
+			return from + dir * safeDist;
+		}
+		return idealTarget;
+	}
+
+	private bool IsLineBlocked(Vector3 from, Vector3 to)
+	{
+		var spaceState = GetWorld3D().DirectSpaceState;
+		var query = PhysicsRayQueryParameters3D.Create(from, to);
+		query.Exclude = new Godot.Collections.Array<Rid> { GetRid(), _heldBody.GetRid() };
+		return spaceState.IntersectRay(query).Count > 0;
 	}
 
 	private void ReleaseGrabbedBody()
 	{
+		if (_heldBody != null && IsInstanceValid(_heldBody))
+		{
+			RemoveCollisionExceptionWith(_heldBody);
+		}
 		_heldBody = null;
+		_heldStuckTimer = 0.0f;
 	}
 
 	private void ThrowGrabbedBody()
@@ -364,36 +813,5 @@ public partial class Player3d : RigidBody3D
 		Vector3 forward = -_camera.GlobalTransform.Basis.Z;
 		_heldBody.ApplyCentralImpulse(forward * ThrowImpulse);
 		ReleaseGrabbedBody();
-	}
-
-	private static void EnsureDefaultInputActions()
-	{
-		AddActionIfMissing("move_forward", Key.W);
-		AddActionIfMissing("move_backward", Key.S);
-		AddActionIfMissing("move_left", Key.A);
-		AddActionIfMissing("move_right", Key.D);
-		AddActionIfMissing("jump", Key.Space);
-		AddActionIfMissing("sprint", Key.Shift);
-		AddActionIfMissing("crouch", Key.Ctrl);
-		AddActionIfMissing("interact", Key.E);
-		AddActionIfMissing("throw", MouseButton.Right);
-	}
-
-	private static void AddActionIfMissing(string action, Key key)
-	{
-		if (InputMap.HasAction(action))
-			return;
-
-		InputMap.AddAction(action);
-		InputMap.ActionAddEvent(action, new InputEventKey { PhysicalKeycode = key });
-	}
-
-	private static void AddActionIfMissing(string action, MouseButton button)
-	{
-		if (InputMap.HasAction(action))
-			return;
-
-		InputMap.AddAction(action);
-		InputMap.ActionAddEvent(action, new InputEventMouseButton { ButtonIndex = button });
 	}
 }

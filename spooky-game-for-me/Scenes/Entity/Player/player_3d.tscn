@@ -22,6 +22,7 @@ radius = 0.32
 [node name="Player3d" type="RigidBody3D" unique_id=702087429]
 collision_layer = 2
 physics_material_override = SubResource("PhysicsMaterial_player")
+can_sleep = false
 lock_rotation = true
 continuous_cd = true
 contact_monitor = true
@@ -39,11 +40,9 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.65, 0)
 
 [node name="Camera3D" type="Camera3D" parent="Head" unique_id=912340112]
 current = true
-fov = 75.0
 
 [node name="GrabRay" type="RayCast3D" parent="Head/Camera3D" unique_id=912340113]
 target_position = Vector3(0, 0, -2.6)
-collision_mask = 1
 
 [node name="GrabTarget" type="Marker3D" parent="Head/Camera3D" unique_id=912340114]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -1.6)

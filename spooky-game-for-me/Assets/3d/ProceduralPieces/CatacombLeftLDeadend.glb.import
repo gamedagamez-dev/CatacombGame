@@ -3,13 +3,13 @@
 importer="scene"
 importer_version=1
 type="PackedScene"
-uid="uid://bo4cwka4py7s8"
-path="res://.godot/imported/CatacombTCenter.gltf-711ab8d45293d44fdbefafe65de288f5.scn"
+uid="uid://b0eqqblk5086d"
+path="res://.godot/imported/CatacombLeftLDeadend.glb-329787c2d590ce83bf482a4ad54a4b40.scn"
 
 [deps]
 
-source_file="res://Assets/3d/ProceduralPieces/CatacombTCenter.gltf"
-dest_files=["res://.godot/imported/CatacombTCenter.gltf-711ab8d45293d44fdbefafe65de288f5.scn"]
+source_file="res://Assets/3d/ProceduralPieces/CatacombLeftLDeadend.glb"
+dest_files=["res://.godot/imported/CatacombLeftLDeadend.glb-329787c2d590ce83bf482a4ad54a4b40.scn"]
 
 [params]
 
