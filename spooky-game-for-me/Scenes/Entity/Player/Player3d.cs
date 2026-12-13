@@ -909,21 +909,30 @@ public partial class Player3d : RigidBody3D
 			return;
 		}
 
-		if (_heldBody.GlobalPosition.DistanceTo(_grabTarget.GlobalPosition) > 3.2f)
+		Vector3 safeTarget = GetSafeHoldPosition(_camera.GlobalPosition, _grabTarget.GlobalPosition, 0.14f);
+		if (_heldBody.GlobalPosition.DistanceTo(safeTarget) > 3.2f)
 		{
 			ReleaseGrabbedBody();
 			return;
 		}
 
-		Vector3 toTarget = _grabTarget.GlobalPosition - _heldBody.GlobalPosition;
-		Vector3 relativeVel = _heldBody.LinearVelocity - LinearVelocity;
-		Vector3 force = toTarget * GrabStiffness - relativeVel * GrabDamping;
+		// Mass-independent critically damped velocity steering so light props (like tin cans)
+		// never oscillate or explode while heavy props still respect MaxGrabForce
+		Vector3 toTarget = safeTarget - _heldBody.GlobalPosition;
+		Vector3 desiredVel = LinearVelocity + toTarget * 14.0f;
+		Vector3 velError = desiredVel - _heldBody.LinearVelocity;
+		Vector3 accel = velError * (0.35f / Mathf.Max(dt, 0.008f));
+		if (accel.Length() > 55.0f)
+			accel = accel.Normalized() * 55.0f;
+
+		float bodyMass = Mathf.Max(_heldBody.Mass, 0.02f);
+		Vector3 force = (accel + Vector3.Up * 9.8f) * bodyMass;
 		if (force.Length() > MaxGrabForce)
 			force = force.Normalized() * MaxGrabForce;
 
 		_heldBody.ApplyCentralForce(force);
 		// Gently damp angular spin while holding general physics props
-		_heldBody.AngularVelocity *= 0.85f;
+		_heldBody.AngularVelocity *= 0.82f;
 	}
 
 	private void UpdateHeldFlashlight(float dt)
@@ -1026,7 +1035,9 @@ public partial class Player3d : RigidBody3D
 			return;
 
 		Vector3 forward = -_camera.GlobalTransform.Basis.Z;
-		_heldBody.ApplyCentralImpulse(forward * ThrowImpulse);
+		float bodyMass = Mathf.Max(_heldBody.Mass, 0.05f);
+		float throwSpeed = Mathf.Clamp(ThrowImpulse / Mathf.Sqrt(bodyMass), 4.5f, 11.5f);
+		_heldBody.ApplyCentralImpulse(forward * throwSpeed * bodyMass);
 		ReleaseGrabbedBody();
 	}
 }
