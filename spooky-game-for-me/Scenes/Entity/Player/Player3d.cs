@@ -84,6 +84,7 @@ public partial class Player3d : RigidBody3D
 	public bool IsNoclip => _isNoclip;
 	public bool IsFullbright => _isFullbright;
 	public RigidBody3D HeldBody => _heldBody;
+	public bool CanGrabTarget => _heldBody == null && !_isNoclip && _grabRay != null && _grabRay.IsColliding() && _grabRay.GetCollider() is RigidBody3D body && body != this;
 
 	private Node3D _head;
 	private Camera3D _camera;

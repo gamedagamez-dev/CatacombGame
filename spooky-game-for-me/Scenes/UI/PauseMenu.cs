@@ -16,6 +16,8 @@ public partial class PauseMenu : CanvasLayer
 	};
 
 	private Control _root;
+	private Control _crosshair;
+	private Control _crosshairDot;
 	private OptionButton _windowModeOption;
 	private OptionButton _resolutionOption;
 	private HSlider _sensitivitySlider;
@@ -35,6 +37,8 @@ public partial class PauseMenu : CanvasLayer
 		ProcessMode = ProcessModeEnum.Always;
 
 		_root = GetNode<Control>("Root");
+		_crosshair = GetNode<Control>("Crosshair");
+		_crosshairDot = GetNode<Control>("Crosshair/Dot");
 		_windowModeOption = GetNode<OptionButton>("Root/CenterContainer/PanelContainer/MarginContainer/VBoxContainer/SettingsGrid/WindowModeOption");
 		_resolutionOption = GetNode<OptionButton>("Root/CenterContainer/PanelContainer/MarginContainer/VBoxContainer/SettingsGrid/ResolutionOption");
 		_sensitivitySlider = GetNode<HSlider>("Root/CenterContainer/PanelContainer/MarginContainer/VBoxContainer/SettingsGrid/SensitivityRow/SensitivitySlider");
@@ -54,6 +58,18 @@ public partial class PauseMenu : CanvasLayer
 		SetPaused(false);
 	}
 
+	public override void _Process(double delta)
+	{
+		if (_crosshairDot == null || !_crosshair.Visible)
+			return;
+
+		bool canGrab = _player != null && _player.CanGrabTarget;
+		float targetAlpha = canGrab ? 0.85f : 0.32f;
+		Color c = _crosshairDot.Modulate;
+		c.A = Mathf.Lerp(c.A, targetAlpha, Mathf.Clamp((float)delta * 16.0f, 0.0f, 1.0f));
+		_crosshairDot.Modulate = c;
+	}
+
 	public override void _UnhandledInput(InputEvent @event)
 	{
 		if (@event.IsActionPressed("ui_cancel"))
@@ -67,6 +83,8 @@ public partial class PauseMenu : CanvasLayer
 	{
 		GetTree().Paused = paused;
 		_root.Visible = paused;
+		if (_crosshair != null)
+			_crosshair.Visible = !paused;
 		Input.MouseMode = paused ? Input.MouseModeEnum.Visible : Input.MouseModeEnum.Captured;
 	}
 
