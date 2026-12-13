@@ -18,25 +18,25 @@ size = Vector3(100, 0.25, 100)
 
 [sub_resource type="Environment" id="Environment_utc5s"]
 background_mode = 1
-background_color = Color(0.004, 0.005, 0.007, 1)
+background_color = Color(0.004, 0.005, 0.004, 1)
 ambient_light_source = 2
-ambient_light_color = Color(0.045, 0.052, 0.068, 1)
-ambient_light_energy = 0.045
+ambient_light_color = Color(0.042, 0.046, 0.038, 1)
+ambient_light_energy = 0.038
 tonemap_mode = 3
 ssao_enabled = true
 ssao_intensity = 2.4
 ssil_enabled = true
-ssil_intensity = 0.8
+ssil_intensity = 0.75
 glow_enabled = true
-glow_intensity = 0.5
-glow_bloom = 0.14
+glow_intensity = 0.35
+glow_bloom = 0.06
 volumetric_fog_enabled = true
-volumetric_fog_density = 0.065
-volumetric_fog_albedo = Color(0.76, 0.78, 0.82, 1)
+volumetric_fog_density = 0.072
+volumetric_fog_albedo = Color(0.56, 0.54, 0.44, 1)
 volumetric_fog_emission_energy = 0.0
-volumetric_fog_anisotropy = 0.65
-volumetric_fog_length = 26.0
-volumetric_fog_detail_spread = 0.8
+volumetric_fog_anisotropy = 0.74
+volumetric_fog_length = 22.0
+volumetric_fog_detail_spread = 0.65
 
 [sub_resource type="CameraAttributesPractical" id="CameraAttributesPractical_eye"]
 auto_exposure_enabled = true

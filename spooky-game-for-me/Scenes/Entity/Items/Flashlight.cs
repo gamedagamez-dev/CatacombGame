@@ -6,8 +6,8 @@ public partial class Flashlight : RigidBody3D
 	[ExportGroup("Light & Battery")]
 	[Export] public bool StartOn = true;
 	[Export] public float MaxBatterySeconds = 240.0f;
-	[Export] public float FullLightEnergy = 5.5f;
-	[Export] public float FullAmbientFillEnergy = 0.055f;
+	[Export] public float FullLightEnergy = 2.9f;
+	[Export] public float FullAmbientFillEnergy = 0.028f;
 	[Export] public float LowBatteryThreshold = 0.25f;
 	[Export] public float CriticalBatteryThreshold = 0.08f;
 

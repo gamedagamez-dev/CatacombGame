@@ -20,6 +20,29 @@ radius = 0.32
 [sub_resource type="SphereShape3D" id="SphereShape3D_headroom"]
 radius = 0.32
 
+[sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_dust"]
+emission_shape = 3
+emission_box_extents = Vector3(3.2, 1.4, 3.2)
+direction = Vector3(0.2, -0.3, 0.1)
+spread = 180.0
+initial_velocity_min = 0.02
+initial_velocity_max = 0.09
+gravity = Vector3(0, -0.015, 0)
+scale_min = 0.6
+scale_max = 1.5
+color = Color(0.72, 0.68, 0.54, 0.55)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_dust"]
+transparency = 1
+albedo_color = Color(0.76, 0.72, 0.58, 0.5)
+roughness = 1.0
+billboard_mode = 3
+billboard_keep_scale = true
+
+[sub_resource type="QuadMesh" id="QuadMesh_dust"]
+material = SubResource("StandardMaterial3D_dust")
+size = Vector2(0.016, 0.016)
+
 [node name="Player3d" type="RigidBody3D" unique_id=702087429]
 collision_layer = 2
 physics_material_override = SubResource("PhysicsMaterial_player")
@@ -47,6 +70,14 @@ target_position = Vector3(0, 0, -2.6)
 
 [node name="GrabTarget" type="Marker3D" parent="Head/Camera3D" unique_id=912340114]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -1.6)
+
+[node name="DustMotes" type="GPUParticles3D" parent="Head"]
+amount = 160
+lifetime = 7.0
+preprocess = 5.0
+visibility_aabb = AABB(-4, -2, -4, 8, 4, 8)
+process_material = SubResource("ParticleProcessMaterial_dust")
+draw_pass_1 = SubResource("QuadMesh_dust")
 
 [node name="GroundCast" type="ShapeCast3D" parent="." unique_id=912340115]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.56, 0)

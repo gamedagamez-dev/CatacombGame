@@ -776,7 +776,7 @@ public partial class Player3d : RigidBody3D
 				FootstepSound,
 				0.72f,
 				0.85f,
-				Mathf.Lerp(-2.0f, 2.0f, impactStrength)
+				Mathf.Lerp(-6.0f, -2.0f, impactStrength)
 			);
 			_footstepDistanceAccum = 0.0f;
 		}
@@ -825,7 +825,7 @@ public partial class Player3d : RigidBody3D
 			maxRange = 4.5f;
 			pitchMin = 0.72f;
 			pitchMax = 0.82f;
-			volumeDbOffset = -6.0f;
+			volumeDbOffset = -10.5f;
 		}
 		else if (_stance == PlayerStance.Crouching)
 		{
@@ -833,7 +833,7 @@ public partial class Player3d : RigidBody3D
 			maxRange = 6.0f;
 			pitchMin = 0.84f;
 			pitchMax = 0.94f;
-			volumeDbOffset = -4.0f;
+			volumeDbOffset = -8.5f;
 		}
 		else if (_isSprinting)
 		{
@@ -841,7 +841,7 @@ public partial class Player3d : RigidBody3D
 			maxRange = 22.0f;
 			pitchMin = 1.04f;
 			pitchMax = 1.18f;
-			volumeDbOffset = 0.0f;
+			volumeDbOffset = -4.5f;
 		}
 		else
 		{
@@ -849,7 +849,7 @@ public partial class Player3d : RigidBody3D
 			maxRange = 13.0f;
 			pitchMin = 0.94f;
 			pitchMax = 1.06f;
-			volumeDbOffset = -1.5f;
+			volumeDbOffset = -6.0f;
 		}
 
 		AcousticSystem.Instance?.EmitSound(
