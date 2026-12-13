@@ -68,6 +68,8 @@ public partial class CatacombGenerator : Node3D
 	[ExportGroup("Landmarks")]
 	[Export] public bool SpawnBigLandmarkRoom = true;
 	[Export] public PackedScene BigLandmarkRoomPiece;
+	[Export] public bool SpawnLandmarkNpc = true;
+	[Export] public PackedScene LandmarkNpcScene;
 
 	[ExportGroup("Player Placement")]
 	[Export] public NodePath PlayerPath;
@@ -106,6 +108,8 @@ public partial class CatacombGenerator : Node3D
 	private StandardMaterial3D _plugMaterial;
 	private readonly List<PieceEntry> _oneWayDeadends = new();
 	private readonly List<PieceEntry> _cornerBlockedVariants = new();
+	// Full walkable cell graph (corridors + 2x2 landmark interior) used by NPCs for corridor pathfinding
+	private readonly Dictionary<Vector2I, DirMask> _walkableGraph = new();
 
 	public override void _Ready()
 	{
@@ -258,9 +262,15 @@ public partial class CatacombGenerator : Node3D
 			SpawnTile(kvp.Key, kvp.Value, rng);
 		}
 
+		BuildWalkableGraph(cells, landmarkEntrances);
+
 		if (HasLandmark)
 		{
 			SpawnLandmark(LandmarkOrigin, landmarkRotSteps);
+			if (SpawnLandmarkNpc && LandmarkNpcScene != null)
+			{
+				SpawnLandmarkNpcEntity();
+			}
 		}
 
 		GD.Print($"[CatacombGenerator] Generated {cells.Count} corridor tiles" +
@@ -655,6 +665,155 @@ public partial class CatacombGenerator : Node3D
 		}
 	}
 
+	private void BuildWalkableGraph(Dictionary<Vector2I, DirMask> cells, List<LandmarkEntrance> landmarkEntrances)
+	{
+		_walkableGraph.Clear();
+		foreach (var kvp in cells)
+		{
+			_walkableGraph[kvp.Key] = kvp.Value;
+		}
+
+		if (!HasLandmark)
+			return;
+
+		// Connect the 4 interior cells of the 2x2 Big Landmark Room to each other
+		Vector2I nw = LandmarkOrigin;
+		Vector2I ne = LandmarkOrigin + new Vector2I(1, 0);
+		Vector2I sw = LandmarkOrigin + new Vector2I(0, 1);
+		Vector2I se = LandmarkOrigin + new Vector2I(1, 1);
+
+		_walkableGraph[nw] = DirMask.East | DirMask.South;
+		_walkableGraph[ne] = DirMask.West | DirMask.South;
+		_walkableGraph[sw] = DirMask.East | DirMask.North;
+		_walkableGraph[se] = DirMask.West | DirMask.North;
+
+		// Stitch the landmark's two exterior doorways into the corridor graph
+		foreach (var entrance in landmarkEntrances)
+		{
+			if (_walkableGraph.ContainsKey(entrance.InsideCell) && _walkableGraph.ContainsKey(entrance.OutsideCell))
+			{
+				_walkableGraph[entrance.InsideCell] |= entrance.DirFromInside;
+				_walkableGraph[entrance.OutsideCell] |= entrance.DirFromOutside;
+			}
+		}
+	}
+
+	private void SpawnLandmarkNpcEntity()
+	{
+		Node3D npc = LandmarkNpcScene.Instantiate<Node3D>();
+		npc.Name = "LandmarkNoiseInvestigator";
+		Vector3 homePos = GetLandmarkCenterWorld() + new Vector3(0.0f, 0.1f, 0.0f);
+		npc.Position = homePos - GlobalPosition;
+		_tilesRoot.AddChild(npc);
+
+		if (npc is NoiseInvestigator investigator)
+		{
+			investigator.Initialize(this, homePos);
+		}
+	}
+
+	public Vector3 GetLandmarkCenterWorld()
+	{
+		return GlobalPosition + GridToWorld(LandmarkOrigin) + new Vector3(TileSize * 0.5f, 0.0f, TileSize * 0.5f);
+	}
+
+	public Vector2I WorldToGrid(Vector3 worldPos)
+	{
+		Vector3 local = worldPos - GlobalPosition;
+		int gx = Mathf.RoundToInt(local.X / TileSize) + SpawnCell.X;
+		int gy = Mathf.RoundToInt(local.Z / TileSize) + SpawnCell.Y;
+		return new Vector2I(gx, gy);
+	}
+
+	// Shortest corridor waypoint path between two world positions using BFS over the generated tile graph
+	public List<Vector3> FindCorridorPath(Vector3 fromWorld, Vector3 toWorld)
+	{
+		var waypoints = new List<Vector3>();
+		if (_walkableGraph.Count == 0)
+			return waypoints;
+
+		Vector2I startCell = FindNearestWalkableCell(WorldToGrid(fromWorld));
+		Vector2I goalCell = FindNearestWalkableCell(WorldToGrid(toWorld));
+
+		if (startCell == goalCell)
+		{
+			waypoints.Add(new Vector3(toWorld.X, GlobalPosition.Y, toWorld.Z));
+			return waypoints;
+		}
+
+		var queue = new Queue<Vector2I>();
+		var cameFrom = new Dictionary<Vector2I, Vector2I>();
+		var visited = new HashSet<Vector2I> { startCell };
+		queue.Enqueue(startCell);
+
+		bool found = false;
+		while (queue.Count > 0)
+		{
+			Vector2I curr = queue.Dequeue();
+			if (curr == goalCell)
+			{
+				found = true;
+				break;
+			}
+
+			DirMask mask = _walkableGraph[curr];
+			foreach (var d in Directions)
+			{
+				if ((mask & d.Dir) == 0)
+					continue;
+
+				Vector2I next = curr + d.Offset;
+				if (!_walkableGraph.ContainsKey(next) || visited.Contains(next))
+					continue;
+
+				visited.Add(next);
+				cameFrom[next] = curr;
+				queue.Enqueue(next);
+			}
+		}
+
+		if (!found)
+			return waypoints;
+
+		var cellPath = new List<Vector2I>();
+		Vector2I step = goalCell;
+		while (step != startCell)
+		{
+			cellPath.Add(step);
+			step = cameFrom[step];
+		}
+		cellPath.Reverse();
+
+		// Walk through the center of each intermediate cell, then finish at the exact sound location
+		for (int i = 0; i < cellPath.Count - 1; i++)
+		{
+			waypoints.Add(GlobalPosition + GridToWorld(cellPath[i]));
+		}
+		waypoints.Add(new Vector3(toWorld.X, GlobalPosition.Y, toWorld.Z));
+		return waypoints;
+	}
+
+	private Vector2I FindNearestWalkableCell(Vector2I desired)
+	{
+		if (_walkableGraph.ContainsKey(desired))
+			return desired;
+
+		Vector2I best = SpawnCell;
+		int bestDistSq = int.MaxValue;
+		foreach (Vector2I cell in _walkableGraph.Keys)
+		{
+			int dx = cell.X - desired.X;
+			int dy = cell.Y - desired.Y;
+			int distSq = dx * dx + dy * dy;
+			if (distSq < bestDistSq)
+			{
+				bestDistSq = distSq;
+				best = cell;
+			}
+		}
+		return best;
+	}
+
 	// Keeps SpawnCell centered at world (0, 0, 0) so coordinates stay small and float-precise
 	public Vector3 GridToWorld(Vector2I gridPos)
 	{
@@ -686,6 +845,7 @@ public partial class CatacombGenerator : Node3D
 
 		FlashlightScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/flashlight.tscn");
 		TinCanScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/tin_can.tscn");
+		LandmarkNpcScene ??= GD.Load<PackedScene>("res://Scenes/Entity/NPC/noise_investigator.tscn");
 	}
 
 	private static bool IsInBounds(Vector2I p, int width, int height)
