@@ -16,6 +16,10 @@ run/main_scene="uid://b3v2eyoj17bqp"
 config/features=PackedStringArray("4.8", "C#", "Forward Plus")
 config/icon="res://icon.svg"
 
+[autoload]
+
+AcousticSystem="*res://Scenes/Systems/Audio/AcousticSystem.cs"
+
 [display]
 
 window/stretch/mode="canvas_items"

@@ -63,6 +63,13 @@ public partial class Player3d : RigidBody3D
 	[Export] public float MaxGrabDistance = 2.5f;
 	[Export] public float HeldItemAlignSpeed = 14.0f;
 
+	[ExportGroup("Footstep Acoustics")]
+	[Export] public AudioStream FootstepSound;
+	[Export] public float WalkStrideDistance = 1.65f;
+	[Export] public float SprintStrideDistance = 2.05f;
+	[Export] public float CrouchStrideDistance = 1.05f;
+	[Export] public float ProneStrideDistance = 0.75f;
+
 	[ExportGroup("Debug / Noclip")]
 	[Export] public float NoclipSpeed = 7.5f;
 	[Export] public float NoclipFastMultiplier = 2.5f;
@@ -110,6 +117,9 @@ public partial class Player3d : RigidBody3D
 	private float _camRollOffset;
 
 	private bool _isGrounded;
+	private bool _wasGrounded = true;
+	private float _prevVerticalVelocity;
+	private float _footstepDistanceAccum;
 	private bool _isSprinting;
 	private bool _isNoclip;
 	private bool _exhausted;
@@ -136,6 +146,11 @@ public partial class Player3d : RigidBody3D
 		_grabRay = GetNode<RayCast3D>("Head/Camera3D/GrabRay");
 		_grabTarget = GetNode<Marker3D>("Head/Camera3D/GrabTarget");
 
+		if (FootstepSound == null && ResourceLoader.Exists("res://Assets/SoundAssets/Footstep.ogg"))
+		{
+			FootstepSound = ResourceLoader.Load<AudioStream>("res://Assets/SoundAssets/Footstep.ogg");
+		}
+
 		_stamina = MaxStamina;
 		_yaw = Rotation.Y;
 		Input.MouseMode = Input.MouseModeEnum.Captured;
@@ -145,6 +160,9 @@ public partial class Player3d : RigidBody3D
 	{
 		LinearVelocity = Vector3.Zero;
 		AngularVelocity = Vector3.Zero;
+		_wasGrounded = true;
+		_prevVerticalVelocity = 0.0f;
+		_footstepDistanceAccum = 0.0f;
 		Transform3D targetTransform = GlobalTransform;
 		targetTransform.Origin = worldPosition;
 		GlobalTransform = targetTransform;
@@ -276,6 +294,7 @@ public partial class Player3d : RigidBody3D
 		UpdateStance(dt);
 		UpdateStamina(dt);
 		UpdateHeadbobAndCameraShake(dt);
+		UpdateFootstepAcoustics(dt);
 		UpdateGrabbedBody(dt);
 	}
 
@@ -647,6 +666,113 @@ public partial class Player3d : RigidBody3D
 	{
 		float totalPitch = Mathf.Clamp(_pitch + _camPitchOffset, Mathf.DegToRad(-89.0f), Mathf.DegToRad(89.0f));
 		_camera.Rotation = new Vector3(totalPitch, 0.0f, _camRollOffset);
+	}
+
+	private void UpdateFootstepAcoustics(float dt)
+	{
+		float halfHeight = _capsuleShape != null ? _capsuleShape.Height * 0.5f : 0.9f;
+		Vector3 feetPos = GlobalPosition - Vector3.Up * halfHeight;
+
+		// Landing thud scaled by downward impact speed
+		if (!_wasGrounded && _isGrounded && _prevVerticalVelocity < -2.2f)
+		{
+			float impactStrength = Mathf.Clamp((-_prevVerticalVelocity - 2.0f) / 6.0f, 0.25f, 1.0f);
+			AcousticSystem.Instance?.EmitSound(
+				feetPos,
+				Mathf.Lerp(0.45f, 1.25f, impactStrength),
+				Mathf.Lerp(10.0f, 24.0f, impactStrength),
+				AcousticSoundType.Landing,
+				this,
+				FootstepSound,
+				0.72f,
+				0.85f,
+				Mathf.Lerp(-2.0f, 2.0f, impactStrength)
+			);
+			_footstepDistanceAccum = 0.0f;
+		}
+
+		// Stance-scaled footsteps driven by actual ground distance traveled
+		if (_isGrounded)
+		{
+			float horizSpeed = new Vector2(LinearVelocity.X, LinearVelocity.Z).Length();
+			if (horizSpeed > 0.25f)
+			{
+				_footstepDistanceAccum += horizSpeed * dt;
+				float strideDist = _stance switch
+				{
+					PlayerStance.Prone => ProneStrideDistance,
+					PlayerStance.Crouching => CrouchStrideDistance,
+					_ => _isSprinting ? SprintStrideDistance : WalkStrideDistance
+				};
+
+				if (_footstepDistanceAccum >= strideDist)
+				{
+					_footstepDistanceAccum = 0.0f;
+					EmitFootstep(feetPos);
+				}
+			}
+			else
+			{
+				_footstepDistanceAccum = Mathf.Min(_footstepDistanceAccum, WalkStrideDistance * 0.5f);
+			}
+		}
+
+		_wasGrounded = _isGrounded;
+		_prevVerticalVelocity = LinearVelocity.Y;
+	}
+
+	private void EmitFootstep(Vector3 feetPos)
+	{
+		float loudness;
+		float maxRange;
+		float pitchMin;
+		float pitchMax;
+		float volumeDbOffset;
+
+		if (_stance == PlayerStance.Prone)
+		{
+			loudness = 0.14f;
+			maxRange = 4.5f;
+			pitchMin = 0.72f;
+			pitchMax = 0.82f;
+			volumeDbOffset = -6.0f;
+		}
+		else if (_stance == PlayerStance.Crouching)
+		{
+			loudness = 0.22f;
+			maxRange = 6.0f;
+			pitchMin = 0.84f;
+			pitchMax = 0.94f;
+			volumeDbOffset = -4.0f;
+		}
+		else if (_isSprinting)
+		{
+			loudness = 1.0f;
+			maxRange = 22.0f;
+			pitchMin = 1.04f;
+			pitchMax = 1.18f;
+			volumeDbOffset = 0.0f;
+		}
+		else
+		{
+			loudness = 0.55f;
+			maxRange = 13.0f;
+			pitchMin = 0.94f;
+			pitchMax = 1.06f;
+			volumeDbOffset = -1.5f;
+		}
+
+		AcousticSystem.Instance?.EmitSound(
+			feetPos,
+			loudness,
+			maxRange,
+			AcousticSoundType.Footstep,
+			this,
+			FootstepSound,
+			pitchMin,
+			pitchMax,
+			volumeDbOffset
+		);
 	}
 
 	private void TryGrabBody()
