@@ -1,0 +1,6 @@
+[gd_resource type="StandardMaterial3D" format=3 uid="uid://c7ugk4avma2y5"]
+
+[ext_resource type="Texture2D" uid="uid://blpivtodrujg3" path="res://Assets/3d/textures/flash_Base_color.png" id="1_oss1e"]
+
+[resource]
+albedo_texture = ExtResource("1_oss1e")

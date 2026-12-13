@@ -1,0 +1,6 @@
+[gd_resource type="StandardMaterial3D" format=3 uid="uid://dt6rw3beuhgiv"]
+
+[ext_resource type="Texture2D" uid="uid://dbjfn5k00owhc" path="res://Assets/3d/textures/button_Base_color.png" id="1_nbgeb"]
+
+[resource]
+albedo_texture = ExtResource("1_nbgeb")
