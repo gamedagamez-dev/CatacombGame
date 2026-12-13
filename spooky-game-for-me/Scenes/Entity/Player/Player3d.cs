@@ -82,6 +82,7 @@ public partial class Player3d : RigidBody3D
 	public bool IsProne => _stance == PlayerStance.Prone;
 	public PlayerStance CurrentStance => _stance;
 	public bool IsNoclip => _isNoclip;
+	public bool IsFullbright => _isFullbright;
 	public RigidBody3D HeldBody => _heldBody;
 
 	private Node3D _head;
@@ -122,7 +123,23 @@ public partial class Player3d : RigidBody3D
 	private float _footstepDistanceAccum;
 	private bool _isSprinting;
 	private bool _isNoclip;
+	private bool _isFullbright;
 	private bool _exhausted;
+
+	// Cached scene lighting state for clean fullbright toggling
+	private WorldEnvironment _cachedWorldEnv;
+	private DirectionalLight3D _cachedDirLight;
+	private bool _hasSavedLightingState;
+	private float _savedAmbientEnergy;
+	private Color _savedAmbientColor;
+	private Color _savedBgColor;
+	private bool _savedFogEnabled;
+	private bool _savedGlowEnabled;
+	private bool _savedSsilEnabled;
+	private bool _savedAutoExposure;
+	private bool _savedDirVisible;
+	private float _savedDirEnergy;
+	private bool _savedDirShadows;
 	private Vector3 _groundNormal = Vector3.Up;
 
 	private RigidBody3D _heldBody;
@@ -199,6 +216,78 @@ public partial class Player3d : RigidBody3D
 		}
 	}
 
+	public void ToggleFullbright()
+	{
+		Node sceneRoot = GetTree().CurrentScene;
+		if (sceneRoot == null)
+			return;
+
+		_cachedWorldEnv ??= sceneRoot.FindChild("WorldEnvironment", true, false) as WorldEnvironment;
+		_cachedDirLight ??= sceneRoot.FindChild("DirectionalLight3D", true, false) as DirectionalLight3D;
+
+		Godot.Environment env = _cachedWorldEnv?.Environment;
+		if (env == null)
+			return;
+
+		_isFullbright = !_isFullbright;
+
+		if (_isFullbright)
+		{
+			if (!_hasSavedLightingState)
+			{
+				_savedAmbientEnergy = env.AmbientLightEnergy;
+				_savedAmbientColor = env.AmbientLightColor;
+				_savedBgColor = env.BackgroundColor;
+				_savedFogEnabled = env.VolumetricFogEnabled;
+				_savedGlowEnabled = env.GlowEnabled;
+				_savedSsilEnabled = env.SsilEnabled;
+				if (_cachedWorldEnv.CameraAttributes is CameraAttributesPractical capSave)
+					_savedAutoExposure = capSave.AutoExposureEnabled;
+				if (_cachedDirLight != null)
+				{
+					_savedDirVisible = _cachedDirLight.Visible;
+					_savedDirEnergy = _cachedDirLight.LightEnergy;
+					_savedDirShadows = _cachedDirLight.ShadowEnabled;
+				}
+				_hasSavedLightingState = true;
+			}
+
+			env.AmbientLightEnergy = 0.38f;
+			env.AmbientLightColor = new Color(0.85f, 0.88f, 0.92f);
+			env.BackgroundColor = new Color(0.14f, 0.16f, 0.2f);
+			env.VolumetricFogEnabled = false;
+			env.GlowEnabled = false;
+			env.SsilEnabled = false;
+			if (_cachedWorldEnv.CameraAttributes is CameraAttributesPractical capOn)
+				capOn.AutoExposureEnabled = false;
+
+			if (_cachedDirLight != null)
+			{
+				_cachedDirLight.Visible = true;
+				_cachedDirLight.LightEnergy = 0.32f;
+				_cachedDirLight.ShadowEnabled = false;
+			}
+		}
+		else if (_hasSavedLightingState)
+		{
+			env.AmbientLightEnergy = _savedAmbientEnergy;
+			env.AmbientLightColor = _savedAmbientColor;
+			env.BackgroundColor = _savedBgColor;
+			env.VolumetricFogEnabled = _savedFogEnabled;
+			env.GlowEnabled = _savedGlowEnabled;
+			env.SsilEnabled = _savedSsilEnabled;
+			if (_cachedWorldEnv.CameraAttributes is CameraAttributesPractical capOff)
+				capOff.AutoExposureEnabled = _savedAutoExposure;
+
+			if (_cachedDirLight != null)
+			{
+				_cachedDirLight.Visible = _savedDirVisible;
+				_cachedDirLight.LightEnergy = _savedDirEnergy;
+				_cachedDirLight.ShadowEnabled = _savedDirShadows;
+			}
+		}
+	}
+
 	public override void _UnhandledInput(InputEvent @event)
 	{
 		if (@event is InputEventMouseMotion motion && Input.MouseMode == Input.MouseModeEnum.Captured)
@@ -222,6 +311,12 @@ public partial class Player3d : RigidBody3D
 		if (@event.IsActionPressed("noclip"))
 		{
 			ToggleNoclip();
+			return;
+		}
+
+		if (@event.IsActionPressed("fullbright"))
+		{
+			ToggleFullbright();
 			return;
 		}
 
