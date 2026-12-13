@@ -79,6 +79,10 @@ public partial class CatacombGenerator : Node3D
 	[Export] public bool SpawnStarterTinCans = true;
 	[Export] public PackedScene TinCanScene;
 
+	[ExportGroup("World Props")]
+	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float WorldTinCanChance = 0.24f;
+	[Export] public int MaxTinCansPerTile = 2;
+
 	[ExportGroup("Modular Pieces")]
 	[Export] public PackedScene StraightPiece;
 	[Export] public PackedScene LPiece;
@@ -285,6 +289,10 @@ public partial class CatacombGenerator : Node3D
 		if (SpawnStarterTinCans && TinCanScene != null)
 		{
 			SpawnStarterTinCanItems();
+		}
+		if (TinCanScene != null && WorldTinCanChance > 0.0f && MaxTinCansPerTile > 0)
+		{
+			SpawnWorldTinCans(cells, rng);
 		}
 
 		// 7. Defer player teleport by one frame so Jolt has finished registering all static floor colliders
@@ -636,6 +644,66 @@ public partial class CatacombGenerator : Node3D
 			can.Rotation = new Vector3(0.0f, Mathf.DegToRad(i * 45.0f), i == 1 ? Mathf.DegToRad(90.0f) : 0.0f);
 			_tilesRoot.AddChild(can);
 		}
+	}
+
+	// Scatters seeded-random tin cans across corridors and the landmark room so players can kick or
+	// grab noise makers anywhere in the catacombs without triggering a giant clatter on map load.
+	private void SpawnWorldTinCans(Dictionary<Vector2I, DirMask> cells, RandomNumberGenerator rng)
+	{
+		int spawnedCount = 0;
+
+		foreach (var kvp in cells)
+		{
+			Vector2I cell = kvp.Key;
+			if (cell == SpawnCell)
+				continue;
+
+			if (rng.Randf() >= WorldTinCanChance)
+				continue;
+
+			// Occasional pair of cans in the same tile feels more organic than strictly one per cell
+			int canCount = (MaxTinCansPerTile >= 2 && rng.Randf() < 0.30f)
+				? rng.RandiRange(2, MaxTinCansPerTile)
+				: 1;
+
+			// Keep cans tighter to the center in narrow halls so they never clip into corridor walls
+			float spread = CountBits(kvp.Value) >= 3 ? 0.80f : 0.58f;
+			Vector3 tileCenter = GridToWorld(cell);
+
+			for (int i = 0; i < canCount; i++)
+			{
+				float ox = rng.RandfRange(-spread, spread);
+				float oz = rng.RandfRange(-spread, spread);
+				SpawnLooseTinCan(tileCenter + new Vector3(ox, 0.0f, oz), rng, ++spawnedCount);
+			}
+		}
+
+		// Drop a couple cans around the perimeter of the 2x2 landmark room, well clear of the NPC center
+		if (HasLandmark)
+		{
+			Vector3 landmarkLocalCenter = GridToWorld(LandmarkOrigin) + new Vector3(TileSize * 0.5f, 0.0f, TileSize * 0.5f);
+			int landmarkCans = rng.RandiRange(2, 3);
+			for (int i = 0; i < landmarkCans; i++)
+			{
+				float angle = rng.RandfRange(0.0f, Mathf.Tau);
+				float radius = rng.RandfRange(1.25f, 2.0f);
+				Vector3 offset = new Vector3(Mathf.Cos(angle) * radius, 0.0f, Mathf.Sin(angle) * radius);
+				SpawnLooseTinCan(landmarkLocalCenter + offset, rng, ++spawnedCount);
+			}
+		}
+	}
+
+	private void SpawnLooseTinCan(Vector3 floorLocalPos, RandomNumberGenerator rng, int index)
+	{
+		bool onSide = rng.Randf() < 0.55f;
+		// Spawn just above the stone floor so gravity settles the can quietly below the sound threshold
+		float restY = onSide ? 0.06f : 0.085f;
+
+		Node3D can = TinCanScene.Instantiate<Node3D>();
+		can.Name = $"WorldTinCan_{index}";
+		can.Position = new Vector3(floorLocalPos.X, restY, floorLocalPos.Z);
+		can.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), onSide ? Mathf.DegToRad(90.0f) : 0.0f);
+		_tilesRoot.AddChild(can);
 	}
 
 	private void PlacePlayerAtSpawn()
