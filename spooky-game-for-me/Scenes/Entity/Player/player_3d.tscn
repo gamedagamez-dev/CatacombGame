@@ -22,7 +22,7 @@ radius = 0.32
 
 [sub_resource type="ParticleProcessMaterial" id="ParticleProcessMaterial_dust"]
 emission_shape = 3
-emission_box_extents = Vector3(3.2, 1.4, 3.2)
+emission_box_extents = Vector3(10.0, 2.2, 12.0)
 direction = Vector3(0.2, -0.3, 0.1)
 spread = 180.0
 initial_velocity_min = 0.02
@@ -72,10 +72,11 @@ target_position = Vector3(0, 0, -2.6)
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -1.6)
 
 [node name="DustMotes" type="GPUParticles3D" parent="Head"]
-amount = 160
-lifetime = 7.0
-preprocess = 5.0
-visibility_aabb = AABB(-4, -2, -4, 8, 4, 8)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4)
+amount = 480
+lifetime = 3.2
+preprocess = 3.2
+visibility_aabb = AABB(-14, -4, -18, 28, 8, 32)
 process_material = SubResource("ParticleProcessMaterial_dust")
 draw_pass_1 = SubResource("QuadMesh_dust")
 
