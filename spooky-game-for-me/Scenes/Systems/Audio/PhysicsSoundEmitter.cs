@@ -11,6 +11,7 @@ public partial class PhysicsSoundEmitter : Node
 	[Export] public float CooldownSeconds = 0.14f;
 	[Export] public float PitchMin = 1.15f;
 	[Export] public float PitchMax = 1.45f;
+	[Export] public float VolumeDbOffset = -2.0f;
 
 	private RigidBody3D _body;
 	private Vector3 _prevVelocity;
@@ -58,8 +59,8 @@ public partial class PhysicsSoundEmitter : Node
 
 		float speedT = Mathf.Clamp((impactSpeed - MinImpactSpeed) / Mathf.Max(0.1f, MaxImpactSpeed - MinImpactSpeed), 0.0f, 1.0f);
 		float massFactor = Mathf.Clamp(Mathf.Sqrt(_body.Mass), 0.55f, 2.0f);
-		float loudness = Mathf.Clamp((0.25f + speedT * 0.85f) * massFactor * LoudnessMultiplier, 0.12f, 1.4f);
-		float range = Mathf.Lerp(MaxSoundRange * 0.35f, MaxSoundRange, speedT);
+		float loudness = Mathf.Clamp((0.25f + speedT * 0.85f) * massFactor * LoudnessMultiplier, 0.12f, 1.8f);
+		float range = Mathf.Lerp(MaxSoundRange * 0.4f, MaxSoundRange, speedT);
 
 		AcousticSystem.Instance?.EmitSound(
 			_body.GlobalPosition,
@@ -70,7 +71,7 @@ public partial class PhysicsSoundEmitter : Node
 			ImpactSound,
 			PitchMin,
 			PitchMax,
-			volumeDbOffset: -2.0f
+			volumeDbOffset: VolumeDbOffset
 		);
 	}
 }

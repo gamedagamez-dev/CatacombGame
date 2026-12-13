@@ -70,6 +70,8 @@ public partial class CatacombGenerator : Node3D
 	[Export] public float PlayerSpawnHeight = 1.05f;
 	[Export] public bool SpawnStarterFlashlight = true;
 	[Export] public PackedScene FlashlightScene;
+	[Export] public bool SpawnStarterTinCans = true;
+	[Export] public PackedScene TinCanScene;
 
 	[ExportGroup("Modular Pieces")]
 	[Export] public PackedScene StraightPiece;
@@ -258,10 +260,14 @@ public partial class CatacombGenerator : Node3D
 			(HasLandmark ? $" + 2x2 BigLandmarkRoom at {LandmarkOrigin} (rot {landmarkRotSteps * 90} deg)" : "") +
 			$" with seed {ActiveSeed}.");
 
-		// 6. Spawn starter flashlight on the floor of the spawn tile
+		// 6. Spawn starter flashlight and tin cans on the floor of the spawn tile
 		if (SpawnStarterFlashlight && FlashlightScene != null)
 		{
 			SpawnStarterFlashlightItem();
+		}
+		if (SpawnStarterTinCans && TinCanScene != null)
+		{
+			SpawnStarterTinCanItems();
 		}
 
 		// 7. Place the player inside the spawn tile once colliders are registered
@@ -589,6 +595,24 @@ public partial class CatacombGenerator : Node3D
 		_tilesRoot.AddChild(flashlight);
 	}
 
+	private void SpawnStarterTinCanItems()
+	{
+		Vector3[] offsets =
+		{
+			new Vector3(-0.45f, 0.2f, -0.75f),
+			new Vector3(-0.22f, 0.2f, -0.95f)
+		};
+
+		for (int i = 0; i < offsets.Length; i++)
+		{
+			Node3D can = TinCanScene.Instantiate<Node3D>();
+			can.Name = $"StarterTinCan_{i + 1}";
+			can.Position = GridToWorld(SpawnCell) + offsets[i];
+			can.Rotation = new Vector3(0.0f, Mathf.DegToRad(i * 45.0f), i == 1 ? Mathf.DegToRad(90.0f) : 0.0f);
+			_tilesRoot.AddChild(can);
+		}
+	}
+
 	private void PlacePlayerAtSpawn()
 	{
 		Node3D player = null;
@@ -645,6 +669,7 @@ public partial class CatacombGenerator : Node3D
 		TDeadend5Piece ??= GD.Load<PackedScene>("res://Assets/3d/ProceduralPieces/CatacombsTDeadend5.glb");
 
 		FlashlightScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/flashlight.tscn");
+		TinCanScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/tin_can.tscn");
 	}
 
 	private static bool IsInBounds(Vector2I p, int width, int height)

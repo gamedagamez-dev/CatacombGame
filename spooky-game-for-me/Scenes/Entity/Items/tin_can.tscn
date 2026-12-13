@@ -1,0 +1,79 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://Scenes/Systems/Audio/PhysicsSoundEmitter.cs" id="1_snd"]
+[ext_resource type="AudioStream" path="res://Assets/SoundAssets/TinCanFalling.ogg" id="2_tin_sfx"]
+
+[sub_resource type="PhysicsMaterial" id="PhysicsMaterial_tin"]
+friction = 0.35
+bounce = 0.42
+
+[sub_resource type="CylinderShape3D" id="CylinderShape3D_can"]
+height = 0.13
+radius = 0.042
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_metal"]
+albedo_color = Color(0.62, 0.64, 0.66, 1)
+metallic = 0.82
+roughness = 0.34
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_label"]
+albedo_color = Color(0.54, 0.21, 0.17, 1)
+roughness = 0.9
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_body"]
+top_radius = 0.04
+bottom_radius = 0.04
+height = 0.126
+radial_segments = 16
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_rim"]
+top_radius = 0.043
+bottom_radius = 0.043
+height = 0.008
+radial_segments = 16
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_label"]
+top_radius = 0.041
+bottom_radius = 0.041
+height = 0.072
+radial_segments = 16
+
+[node name="TinCan" type="RigidBody3D"]
+mass = 0.14
+physics_material_override = SubResource("PhysicsMaterial_tin")
+continuous_cd = true
+contact_monitor = true
+max_contacts_reported = 6
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+shape = SubResource("CylinderShape3D_can")
+
+[node name="BodyMesh" type="MeshInstance3D" parent="."]
+material_override = SubResource("StandardMaterial3D_metal")
+mesh = SubResource("CylinderMesh_body")
+
+[node name="TopRimMesh" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.061, 0)
+material_override = SubResource("StandardMaterial3D_metal")
+mesh = SubResource("CylinderMesh_rim")
+
+[node name="BottomRimMesh" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.061, 0)
+material_override = SubResource("StandardMaterial3D_metal")
+mesh = SubResource("CylinderMesh_rim")
+
+[node name="LabelMesh" type="MeshInstance3D" parent="."]
+material_override = SubResource("StandardMaterial3D_label")
+mesh = SubResource("CylinderMesh_label")
+
+[node name="PhysicsSoundEmitter" type="Node" parent="."]
+script = ExtResource("1_snd")
+ImpactSound = ExtResource("2_tin_sfx")
+MinImpactSpeed = 0.55
+MaxImpactSpeed = 7.5
+LoudnessMultiplier = 2.1
+MaxSoundRange = 28.0
+CooldownSeconds = 0.11
+PitchMin = 0.94
+PitchMax = 1.12
+VolumeDbOffset = 2.5
