@@ -1,6 +1,9 @@
 using Godot;
 using System;
 
+// Lives on the player as a CanvasLayer with ProcessMode.Always so it keeps working while
+// the rest of the scene tree is paused. Handles the pause menu, persistent video/audio/mouse
+// settings, and the tiny center reticle dot when unpaused.
 public partial class PauseMenu : CanvasLayer
 {
 	private const string SettingsPath = "user://settings.cfg";
@@ -28,6 +31,7 @@ public partial class PauseMenu : CanvasLayer
 	private Button _quitButton;
 
 	private Player3d _player;
+	// Guard flag so populating initial UI values doesn't immediately overwrite saved settings
 	private bool _isInitializing = true;
 
 	public bool IsPaused => GetTree().Paused;
@@ -63,6 +67,7 @@ public partial class PauseMenu : CanvasLayer
 		if (_crosshairDot == null || !_crosshair.Visible)
 			return;
 
+		// Keep the center dot barely noticeable until you're looking at something you can grab
 		bool canGrab = _player != null && _player.CanGrabTarget;
 		float targetAlpha = canGrab ? 0.85f : 0.32f;
 		Color c = _crosshairDot.Modulate;
@@ -156,15 +161,16 @@ public partial class PauseMenu : CanvasLayer
 	{
 		switch (modeIndex)
 		{
-			case 1: // Borderless Fullscreen
+			case 1:
+				// Borderless fullscreen always fills the native monitor, so lock the resolution picker
 				DisplayServer.WindowSetMode(DisplayServer.WindowMode.Fullscreen);
 				_resolutionOption.Disabled = true;
 				break;
-			case 2: // Exclusive Fullscreen
+			case 2:
 				DisplayServer.WindowSetMode(DisplayServer.WindowMode.ExclusiveFullscreen);
 				_resolutionOption.Disabled = false;
 				break;
-			default: // Windowed
+			default:
 				DisplayServer.WindowSetMode(DisplayServer.WindowMode.Windowed);
 				DisplayServer.WindowSetFlag(DisplayServer.WindowFlags.Borderless, false);
 				_resolutionOption.Disabled = false;
@@ -183,6 +189,7 @@ public partial class PauseMenu : CanvasLayer
 
 		if (currentMode == DisplayServer.WindowMode.Windowed)
 		{
+			// Clamp to the current display and re-center so the title bar never gets pushed off-screen
 			int screen = DisplayServer.WindowGetCurrentScreen();
 			Vector2I screenPos = DisplayServer.ScreenGetPosition(screen);
 			Vector2I screenSize = DisplayServer.ScreenGetSize(screen);
@@ -218,6 +225,7 @@ public partial class PauseMenu : CanvasLayer
 		if (masterIdx == -1)
 			return;
 
+		// LinearToDb(0) returns -inf, so mute the bus cleanly at the bottom of the slider
 		float linear = Mathf.Clamp(percent / 100.0f, 0.0f, 1.0f);
 		AudioServer.SetBusMute(masterIdx, linear <= 0.001f);
 		if (linear > 0.001f)
@@ -249,7 +257,7 @@ public partial class PauseMenu : CanvasLayer
 		_sensitivitySlider.Value = sensitivityMultiplier;
 		_volumeSlider.Value = masterVolumePercent;
 
-		// Only apply window mode/size when loading saved preferences so default editor launch isn't jolted
+		// Only resize/switch window mode if a saved config exists, so first-time editor launches stay put
 		if (err == Error.Ok)
 		{
 			ApplyWindowMode(windowModeIndex);

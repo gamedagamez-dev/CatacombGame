@@ -1,6 +1,8 @@
 using Godot;
 using System;
 
+// Drop this as a child of any RigidBody3D prop (tin cans, flashlights, debris)
+// to make it emit physics-scaled sounds through AcousticSystem whenever it hits something.
 public partial class PhysicsSoundEmitter : Node
 {
 	[Export] public AudioStream ImpactSound;
@@ -23,8 +25,10 @@ public partial class PhysicsSoundEmitter : Node
 		if (_body == null)
 			return;
 
+		// Fallback sound so freshly added props still make noise even before a custom clip is assigned
 		ImpactSound ??= GD.Load<AudioStream>("res://Assets/SoundAssets/Footstep.ogg");
 
+		// Godot won't fire BodyEntered unless ContactMonitor is on and MaxContactsReported > 0
 		_body.ContactMonitor = true;
 		if (_body.MaxContactsReported < 4)
 			_body.MaxContactsReported = 4;
@@ -40,6 +44,7 @@ public partial class PhysicsSoundEmitter : Node
 		if (_cooldownTimer > 0.0f)
 			_cooldownTimer -= (float)delta;
 
+		// Cache velocity each tick so we know how hard the body was moving right before impact
 		_prevVelocity = _body.LinearVelocity;
 	}
 
@@ -48,6 +53,8 @@ public partial class PhysicsSoundEmitter : Node
 		if (_body == null || _cooldownTimer > 0.0f)
 			return;
 
+		// Measure the sudden velocity change from the collision; if the solver hasn't updated
+		// LinearVelocity yet on this frame, fall back to the incoming speed
 		float impactSpeed = (_prevVelocity - _body.LinearVelocity).Length();
 		if (impactSpeed < MinImpactSpeed)
 			impactSpeed = _prevVelocity.Length();
@@ -55,6 +62,7 @@ public partial class PhysicsSoundEmitter : Node
 		if (impactSpeed < MinImpactSpeed)
 			return;
 
+		// Cooldown prevents machine-gun audio spam when a prop settles or rolls across the floor
 		_cooldownTimer = CooldownSeconds;
 
 		float speedT = Mathf.Clamp((impactSpeed - MinImpactSpeed) / Mathf.Max(0.1f, MaxImpactSpeed - MinImpactSpeed), 0.0f, 1.0f);

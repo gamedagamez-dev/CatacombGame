@@ -1,6 +1,9 @@
 using Godot;
 using System;
 
+// Physics-driven first-person player controller built on RigidBody3D (Jolt Physics).
+// Handles standing/crouching/prone movement, diagonal wall sliding, stamina, physical camera
+// bob/stance shake, stance-scaled acoustic footsteps, physics prop grabbing, and noclip/fullbright debug tools.
 public partial class Player3d : RigidBody3D
 {
 	public enum PlayerStance
@@ -74,7 +77,7 @@ public partial class Player3d : RigidBody3D
 	[Export] public float NoclipSpeed = 7.5f;
 	[Export] public float NoclipFastMultiplier = 2.5f;
 
-	// Expose state for diegetic audio/visual systems (breathing, heartbeat, footsteps, etc.)
+	// Read-only state exposed for diegetic audio/UI (reticle hover, breathing, heartbeat, etc.)
 	public float StaminaNormalized => MaxStamina > 0.0f ? _stamina / MaxStamina : 0.0f;
 	public bool IsGrounded => _isGrounded;
 	public bool IsSprinting => _isSprinting;
@@ -104,7 +107,7 @@ public partial class Player3d : RigidBody3D
 	private float _headbobPhase;
 	private float _shakeClock;
 
-	// Physical stance transition shake/impulse state
+	// Drives the brief lurch/shudder when dropping into or climbing out of crouch/prone
 	private PlayerStance _stance = PlayerStance.Standing;
 	private bool _proneToggled;
 	private float _stanceTrauma;
@@ -127,7 +130,7 @@ public partial class Player3d : RigidBody3D
 	private bool _isFullbright;
 	private bool _exhausted;
 
-	// Cached scene lighting state for clean fullbright toggling
+	// Snapshot of the scene's original dark atmosphere so fullbright can restore it cleanly
 	private WorldEnvironment _cachedWorldEnv;
 	private DirectionalLight3D _cachedDirLight;
 	private bool _hasSavedLightingState;
@@ -149,6 +152,7 @@ public partial class Player3d : RigidBody3D
 
 	public override void _Ready()
 	{
+		// Lock rotation so the physics capsule stays upright; keep contacts active for wall-sliding
 		LockRotation = true;
 		ContinuousCd = true;
 		CanSleep = false;
@@ -174,6 +178,7 @@ public partial class Player3d : RigidBody3D
 		Input.MouseMode = Input.MouseModeEnum.Captured;
 	}
 
+	// Safely moves a RigidBody3D by syncing both the scene transform and the underlying Jolt physics state
 	public void TeleportTo(Vector3 worldPosition)
 	{
 		LinearVelocity = Vector3.Zero;
@@ -189,6 +194,7 @@ public partial class Player3d : RigidBody3D
 		PhysicsServer3D.BodySetState(GetRid(), PhysicsServer3D.BodyState.AngularVelocity, Vector3.Zero);
 	}
 
+	// Debug free-cam flight (N key) for inspecting generated catacomb layouts
 	public void ToggleNoclip()
 	{
 		_isNoclip = !_isNoclip;
@@ -217,6 +223,8 @@ public partial class Player3d : RigidBody3D
 		}
 	}
 
+	// Debug lighting override (B key) so dark tunnels are easy to inspect while noclipping.
+	// Keeps SSAO on for corner depth, kills glow/fog/auto-exposure, and restores everything on toggle-off.
 	public void ToggleFullbright()
 	{
 		Node sceneRoot = GetTree().CurrentScene;
@@ -291,6 +299,7 @@ public partial class Player3d : RigidBody3D
 
 	public override void _UnhandledInput(InputEvent @event)
 	{
+		// Yaw rotates the Head node; pitch rotates Camera3D so movement stays flat on the XZ plane
 		if (@event is InputEventMouseMotion motion && Input.MouseMode == Input.MouseModeEnum.Captured)
 		{
 			_yaw -= motion.Relative.X * MouseSensitivity;
@@ -330,12 +339,12 @@ public partial class Player3d : RigidBody3D
 		}
 		else if (@event.IsActionPressed("jump") && _proneToggled)
 		{
-			// Pressing jump while prone gets you back up instead of jumping from your belly
+			// Pressing jump while prone gets you back up instead of bunny-hopping from your belly
 			_proneToggled = false;
 		}
 		else if (@event.IsActionPressed("crouch") && _proneToggled)
 		{
-			// Pressing crouch while prone transitions up to crouch
+			// Pressing crouch while prone bumps you up into a crouch
 			_proneToggled = false;
 		}
 
@@ -406,6 +415,8 @@ public partial class Player3d : RigidBody3D
 		GlobalPosition += moveDir * speed * dt;
 	}
 
+	// All horizontal acceleration, slope projection, wall-sliding, and jumping happen here
+	// inside Jolt's physics step so movement never fights the physics solver
 	public override void _IntegrateForces(PhysicsDirectBodyState3D state)
 	{
 		if (_isNoclip)
@@ -426,7 +437,7 @@ public partial class Player3d : RigidBody3D
 			_ => _isSprinting ? SprintSpeed : WalkSpeed
 		};
 
-		// Slow movement slightly during the physical effort of dropping/rising into prone
+		// Brief slowdown while physically dropping onto or pushing up from your stomach
 		if (_stanceTransitionTimer > 0.0f && _stance == PlayerStance.Prone)
 			targetSpeed *= 0.65f;
 
@@ -436,13 +447,14 @@ public partial class Player3d : RigidBody3D
 
 		if (_isGrounded && _groundNormal != Vector3.Up)
 		{
-			// Project desired velocity onto slope plane for smooth ramp traversal
+			// Tilt desired velocity along the floor slope so ramps don't feel sluggish
 			Vector3 slopeDir = desiredHorizontalVel.Slide(_groundNormal);
 			if (wishDir.LengthSquared() > 0.0001f)
 				desiredHorizontalVel = slopeDir.Normalized() * targetSpeed;
 		}
 
-		// Slide desired velocity along wall contacts so diagonal movement glides instead of stalling
+		// Project desired movement along any steep wall contacts so brushing a wall at an angle
+		// glides smoothly instead of sticking or jittering
 		float maxSlopeRad = Mathf.DegToRad(MaxSlopeAngleDeg);
 		int contactCount = state.GetContactCount();
 		for (int i = 0; i < contactCount; i++)
@@ -471,7 +483,7 @@ public partial class Player3d : RigidBody3D
 		if (velDelta.Length() > maxDelta)
 			velDelta = velDelta.Normalized() * maxDelta;
 
-		// Preserve vertical velocity unless jumping
+		// Apply only horizontal impulse so gravity and vertical momentum stay untouched
 		state.ApplyCentralImpulse(new Vector3(velDelta.X, 0.0f, velDelta.Z) * Mass);
 
 		if (_jumpBufferTimer > 0.0f && _coyoteTimer > 0.0f && _stance == PlayerStance.Standing)
@@ -506,6 +518,7 @@ public partial class Player3d : RigidBody3D
 		}
 	}
 
+	// Short coyote-time and jump-buffer windows keep jumping responsive without feeling floaty
 	private void UpdateTimers(float dt)
 	{
 		if (_isGrounded)
@@ -527,7 +540,7 @@ public partial class Player3d : RigidBody3D
 		else if (Input.IsActionPressed("crouch"))
 			desiredStance = PlayerStance.Crouching;
 
-		// Enforce ceiling headroom checks before rising to a taller stance
+		// Don't let the player stand up through a low ceiling or crawlspace arch
 		PlayerStance resolvedStance = desiredStance;
 		if (desiredStance == PlayerStance.Standing && _stance != PlayerStance.Standing)
 		{
@@ -566,12 +579,14 @@ public partial class Player3d : RigidBody3D
 				: CrouchLerpSpeed;
 
 			_capsuleShape.Radius = Mathf.Lerp(_capsuleShape.Radius, targetRadius, lerpSpeed * dt);
+			// Godot capsules require Height >= Radius * 2, so clamp to avoid physics warnings
 			float minAllowedHeight = _capsuleShape.Radius * 2.0f + 0.02f;
 			_capsuleShape.Height = Mathf.Max(
 				minAllowedHeight,
 				Mathf.Lerp(_capsuleShape.Height, targetHeight, lerpSpeed * dt)
 			);
 
+			// Keep the ground-check sphere anchored near the bottom of the shrinking/growing capsule
 			float groundSphereRadius = 0.32f;
 			_groundCast.Position = new Vector3(0.0f, -_capsuleShape.Height * 0.5f + groundSphereRadius + 0.02f, 0.0f);
 		}
@@ -595,7 +610,7 @@ public partial class Player3d : RigidBody3D
 
 	private void TriggerStanceTransition(PlayerStance from, PlayerStance to)
 	{
-		// Alternate subtle left/right shoulder weight-shift so repeated crouches don't feel robotic
+		// Flip the shoulder weight-shift side each time so repeated crouching doesn't feel identical
 		_stanceShakeSign = -_stanceShakeSign;
 
 		bool goingDown = (int)to > (int)from;
@@ -606,7 +621,7 @@ public partial class Player3d : RigidBody3D
 			_stanceTransitionDuration = goingDown ? 0.65f : 0.72f;
 			_stanceTransitionTimer = _stanceTransitionDuration;
 			_stanceTrauma = goingDown ? 1.0f : 0.85f;
-			// Dropping onto knees then stomach pitches forward and lurches sideways; pushing up braces a hand
+			// Dropping onto knees/stomach pitches forward and rolls sideways; pushing back up braces a hand
 			_stancePitchImpulse = goingDown ? Mathf.DegToRad(-7.5f) : Mathf.DegToRad(-5.5f);
 			_stanceRollImpulse = _stanceShakeSign * Mathf.DegToRad(goingDown ? 6.2f : 5.2f);
 			_stanceDropImpulse = goingDown ? -0.14f : -0.08f;
@@ -628,6 +643,7 @@ public partial class Player3d : RigidBody3D
 		bool moving = inputDir.LengthSquared() > 0.01f;
 		bool wantsSprint = Input.IsActionPressed("sprint") && moving && _stance == PlayerStance.Standing && _isGrounded;
 
+		// Once fully winded, force a short recovery to 25% before sprinting is allowed again
 		if (_exhausted && _stamina >= MaxStamina * 0.25f)
 			_exhausted = false;
 
@@ -649,6 +665,7 @@ public partial class Player3d : RigidBody3D
 		}
 	}
 
+	// Layers stride-driven headbob with physical stance-transition shudders so movement feels weighty
 	private void UpdateHeadbobAndCameraShake(float dt)
 	{
 		float targetBaseY = _stance switch
@@ -669,7 +686,7 @@ public partial class Player3d : RigidBody3D
 		{
 			if (_isSprinting)
 			{
-				// Tense, heavy sprint stride with controlled roll and micro-shake
+				// Heavy, tense sprint stride with controlled roll and subtle high-frequency grit
 				_headbobPhase += dt * horizSpeed * SprintBobFrequency;
 				float stepSin = Mathf.Sin(_headbobPhase);
 				float halfCos = Mathf.Cos(_headbobPhase * 0.5f);
@@ -683,7 +700,7 @@ public partial class Player3d : RigidBody3D
 			}
 			else if (_stance == PlayerStance.Crouching)
 			{
-				// Shaky, tense, off-balance duck-walk through cramped corridors
+				// Shaky, off-balance duck-walk through tight tunnels
 				_headbobPhase += dt * Mathf.Max(horizSpeed, 0.9f) * CrouchBobFrequency * 1.45f;
 				float stepSin = Mathf.Sin(_headbobPhase);
 				float halfCos = Mathf.Cos(_headbobPhase * 0.5f);
@@ -718,7 +735,7 @@ public partial class Player3d : RigidBody3D
 			}
 		}
 
-		// Layer physical stance-transition drop/push-off shake on top
+		// Layer the physical drop/push-off shudder on top while changing stance
 		float transitionOffsetY = 0.0f;
 		float transitionOffsetX = 0.0f;
 		if (_stanceTransitionTimer > 0.0f)
@@ -727,7 +744,6 @@ public partial class Player3d : RigidBody3D
 			float progress = 1.0f - (_stanceTransitionTimer / Mathf.Max(0.01f, _stanceTransitionDuration));
 			float envelope = Mathf.Sin(progress * Mathf.Pi) * _stanceTrauma;
 
-			// Multi-beat damped shudder (feels like knees/hands shifting weight against stone)
 			float multiBeat = Mathf.Sin(progress * Mathf.Pi * 3.0f);
 			float jitter = Mathf.Sin(_shakeClock * 26.0f) * 0.55f + Mathf.Cos(_shakeClock * 41.0f) * 0.45f;
 
@@ -758,12 +774,13 @@ public partial class Player3d : RigidBody3D
 		_camera.Rotation = new Vector3(totalPitch, 0.0f, _camRollOffset);
 	}
 
+	// Fires footstep and landing events through AcousticSystem based on actual distance walked and fall speed
 	private void UpdateFootstepAcoustics(float dt)
 	{
 		float halfHeight = _capsuleShape != null ? _capsuleShape.Height * 0.5f : 0.9f;
 		Vector3 feetPos = GlobalPosition - Vector3.Up * halfHeight;
 
-		// Landing thud scaled by downward impact speed
+		// Landing thud when touching down after a meaningful drop
 		if (!_wasGrounded && _isGrounded && _prevVerticalVelocity < -2.2f)
 		{
 			float impactStrength = Mathf.Clamp((-_prevVerticalVelocity - 2.0f) / 6.0f, 0.25f, 1.0f);
@@ -781,7 +798,7 @@ public partial class Player3d : RigidBody3D
 			_footstepDistanceAccum = 0.0f;
 		}
 
-		// Stance-scaled footsteps driven by actual ground distance traveled
+		// Accumulate ground distance so footsteps match real speed instead of a fixed timer
 		if (_isGrounded)
 		{
 			float horizSpeed = new Vector2(LinearVelocity.X, LinearVelocity.Z).Length();
@@ -803,6 +820,7 @@ public partial class Player3d : RigidBody3D
 			}
 			else
 			{
+				// Keep a little leftover distance primed so the first step after stopping feels responsive
 				_footstepDistanceAccum = Mathf.Min(_footstepDistanceAccum, WalkStrideDistance * 0.5f);
 			}
 		}
@@ -811,6 +829,7 @@ public partial class Player3d : RigidBody3D
 		_prevVerticalVelocity = LinearVelocity.Y;
 	}
 
+	// Loudness/maxRange drive AI detection; volumeDbOffset keeps the player's own footsteps comfortable
 	private void EmitFootstep(Vector3 feetPos)
 	{
 		float loudness;
@@ -875,9 +894,11 @@ public partial class Player3d : RigidBody3D
 		{
 			_heldBody = body;
 			_heldStuckTimer = 0.0f;
+			// Ignore collisions between the player capsule and whatever we're carrying so it can't push us around
 			AddCollisionExceptionWith(_heldBody);
 			if (body is Flashlight)
 			{
+				// Hold the flashlight down and to the right like a real hand position
 				_heldDistance = 0.58f;
 				_grabTarget.Position = new Vector3(0.18f, -0.16f, -_heldDistance);
 			}
@@ -917,8 +938,8 @@ public partial class Player3d : RigidBody3D
 			return;
 		}
 
-		// Mass-independent critically damped velocity steering so light props (like tin cans)
-		// never oscillate or explode while heavy props still respect MaxGrabForce
+		// Mass-scaled critically damped steering: prevents lightweight props (like tin cans) from
+		// overshooting and exploding while heavy props still feel limited by MaxGrabForce
 		Vector3 toTarget = safeTarget - _heldBody.GlobalPosition;
 		Vector3 desiredVel = LinearVelocity + toTarget * 14.0f;
 		Vector3 velError = desiredVel - _heldBody.LinearVelocity;
@@ -932,10 +953,10 @@ public partial class Player3d : RigidBody3D
 			force = force.Normalized() * MaxGrabForce;
 
 		_heldBody.ApplyCentralForce(force);
-		// Gently damp angular spin while holding general physics props
 		_heldBody.AngularVelocity *= 0.82f;
 	}
 
+	// Dedicated hold logic for the flashlight so it aims where you look and slips cleanly around tight corners
 	private void UpdateHeldFlashlight(float dt)
 	{
 		Vector3 camPos = _camera.GlobalPosition;
@@ -952,7 +973,7 @@ public partial class Player3d : RigidBody3D
 			_heldStuckTimer = 0.0f;
 		}
 
-		// If the flashlight snagged behind a corner or fell far behind, pull it safely back into hand
+		// If the flashlight snags behind a doorframe or wall corner, snap it cleanly back into your hand
 		if ((blockedByWall && _heldStuckTimer >= 0.16f) || distToTarget > 1.35f || _heldStuckTimer >= 0.45f)
 		{
 			Transform3D recovered = new Transform3D(_camera.GlobalTransform.Basis, safeTarget);
@@ -964,7 +985,7 @@ public partial class Player3d : RigidBody3D
 			return;
 		}
 
-		// When brushing a corner, bias pull slightly toward the player's chest so it slips around the edge
+		// When scraping a corner, tug slightly toward the player's chest so it slides around the edge
 		Vector3 pullTarget = blockedByWall
 			? safeTarget.Lerp(camPos + new Vector3(0.0f, -0.14f, 0.0f), 0.55f)
 			: safeTarget;
@@ -977,7 +998,7 @@ public partial class Player3d : RigidBody3D
 
 		_heldBody.ApplyCentralForce(force);
 
-		// Physically steer the flashlight to aim where the player is looking
+		// Shortest-arc quaternion steering so the beam tracks the camera smoothly without snapping
 		Quaternion targetRot = _camera.GlobalTransform.Basis.GetRotationQuaternion();
 		Quaternion currentRot = _heldBody.GlobalTransform.Basis.GetRotationQuaternion();
 		Quaternion deltaRot = targetRot * currentRot.Inverse();
@@ -996,6 +1017,7 @@ public partial class Player3d : RigidBody3D
 		}
 	}
 
+	// Pulls the hold target back from any wall in front of the camera so held props don't jam into stone
 	private Vector3 GetSafeHoldPosition(Vector3 from, Vector3 idealTarget, float wallMargin)
 	{
 		var spaceState = GetWorld3D().DirectSpaceState;
@@ -1030,6 +1052,7 @@ public partial class Player3d : RigidBody3D
 		_heldStuckTimer = 0.0f;
 	}
 
+	// Scales throw speed by mass so light items arc cleanly down hallways while heavy props feel weighty
 	private void ThrowGrabbedBody()
 	{
 		if (_heldBody == null)

@@ -2,8 +2,11 @@ using Godot;
 using System;
 using System.Collections.Generic;
 
+// Seeded procedural catacomb builder. Carves a connected grid of corridors, dead ends, loops,
+// and a guaranteed 2x2 landmark chamber, then drops the player and starter props into SpawnCell.
 public partial class CatacombGenerator : Node3D
 {
+	// Bitmask tracking which sides of a grid cell have an open doorway
 	[Flags]
 	private enum DirMask
 	{
@@ -26,6 +29,7 @@ public partial class CatacombGenerator : Node3D
 		}
 	}
 
+	// Tracks where one of the 2x2 landmark's doors connects into the surrounding 1x1 tunnel grid
 	private readonly struct LandmarkEntrance
 	{
 		public readonly Vector2I InsideCell;
@@ -87,11 +91,11 @@ public partial class CatacombGenerator : Node3D
 	[Export] public PackedScene LeftLRoomDeadendPiece;
 	[Export] public PackedScene RightLDeadendPiece;
 	[Export] public PackedScene RightLRoomDeadendPiece;
-	[Export] public PackedScene TDeadend1Piece; // Straight (N, S) with blocked side alcove
-	[Export] public PackedScene TDeadend2Piece; // Corner (S, W) with blocked side alcove
-	[Export] public PackedScene TDeadend3Piece; // Corner (N, W) with blocked side alcove
-	[Export] public PackedScene TDeadend4Piece; // 1-opening deadend (N)
-	[Export] public PackedScene TDeadend5Piece; // 1-opening deadend (S)
+	[Export] public PackedScene TDeadend1Piece; // Straight (N, S) with a caved-in side alcove
+	[Export] public PackedScene TDeadend2Piece; // Corner (S, W) with a caved-in side alcove
+	[Export] public PackedScene TDeadend3Piece; // Corner (N, W) with a caved-in side alcove
+	[Export] public PackedScene TDeadend4Piece; // Single-opening deadend (N)
+	[Export] public PackedScene TDeadend5Piece; // Single-opening deadend (S)
 
 	public Vector2I SpawnCell { get; private set; }
 	public Vector2I LandmarkOrigin { get; private set; }
@@ -112,6 +116,7 @@ public partial class CatacombGenerator : Node3D
 
 	public void Generate()
 	{
+		// Clear out any previous run if we regenerate at runtime
 		if (_tilesRoot != null && IsInstanceValid(_tilesRoot))
 		{
 			_tilesRoot.QueueFree();
@@ -144,7 +149,7 @@ public partial class CatacombGenerator : Node3D
 		HasLandmark = false;
 		int landmarkRotSteps = 0;
 
-		// 1. Reserve a 2x2 footprint for the Big Landmark Room (away from SpawnCell, with 1-cell margin for entrances)
+		// 1. Reserve a 2x2 footprint for the Big Landmark Room first so corridors can route around it
 		if (SpawnBigLandmarkRoom && BigLandmarkRoomPiece != null && TryPickLandmarkPlacement(width, height, rng, out Vector2I origin, out int rotSteps))
 		{
 			HasLandmark = true;
@@ -164,7 +169,7 @@ public partial class CatacombGenerator : Node3D
 
 		cells[SpawnCell] = DirMask.None;
 
-		// 2. Carve a guaranteed path from SpawnCell to each landmark entrance outside cell
+		// 2. Guarantee a walkable path from spawn to both doors of the landmark room
 		foreach (var entrance in landmarkEntrances)
 		{
 			CarvePathToTarget(SpawnCell, entrance.OutsideCell, width, height, cells, reservedCells, rng);
@@ -174,7 +179,7 @@ public partial class CatacombGenerator : Node3D
 			}
 		}
 
-		// 3. Grow additional connected tunnels up to TargetCellCount
+		// 3. Grow the rest of the catacomb using a slightly corridor-biased growing tree
 		var frontier = new List<(Vector2I Cell, Vector2I LastDir)>();
 		foreach (var existing in cells.Keys)
 		{
@@ -183,6 +188,7 @@ public partial class CatacombGenerator : Node3D
 
 		while (cells.Count + reservedCells.Count < targetCells && frontier.Count > 0)
 		{
+			// Prefer the newest cell most of the time to create long winding tunnels, with occasional branches
 			int pickIdx = rng.Randf() < 0.72f ? frontier.Count - 1 : rng.RandiRange(0, frontier.Count - 1);
 			var (current, lastDir) = frontier[pickIdx];
 
@@ -203,6 +209,7 @@ public partial class CatacombGenerator : Node3D
 				continue;
 			}
 
+			// Bias slightly toward continuing straight so corridors don't zig-zag every single tile
 			var chosen = candidates[rng.RandiRange(0, candidates.Count - 1)];
 			if (lastDir != Vector2I.Zero && rng.Randf() < 0.55f)
 			{
@@ -221,7 +228,7 @@ public partial class CatacombGenerator : Node3D
 			frontier.Add((chosen.Next, chosen.Offset));
 		}
 
-		// 4. Braid extra loops between corridor tiles while preserving enough dead ends to showcase deadend variants
+		// 4. Punch a few extra connections to create flanking loops without wiping out all dead ends
 		var placedKeys = new List<Vector2I>(cells.Keys);
 		foreach (Vector2I cell in placedKeys)
 		{
@@ -245,7 +252,7 @@ public partial class CatacombGenerator : Node3D
 			}
 		}
 
-		// 5. Instantiate corridor tiles and the 2x2 landmark room
+		// 5. Spawn the actual 3D modular GLB meshes for every cell and the landmark
 		foreach (var kvp in cells)
 		{
 			SpawnTile(kvp.Key, kvp.Value, rng);
@@ -260,7 +267,7 @@ public partial class CatacombGenerator : Node3D
 			(HasLandmark ? $" + 2x2 BigLandmarkRoom at {LandmarkOrigin} (rot {landmarkRotSteps * 90} deg)" : "") +
 			$" with seed {ActiveSeed}.");
 
-		// 6. Spawn starter flashlight and tin cans on the floor of the spawn tile
+		// 6. Drop starter items on the floor in the spawn room
 		if (SpawnStarterFlashlight && FlashlightScene != null)
 		{
 			SpawnStarterFlashlightItem();
@@ -270,10 +277,11 @@ public partial class CatacombGenerator : Node3D
 			SpawnStarterTinCanItems();
 		}
 
-		// 7. Place the player inside the spawn tile once colliders are registered
+		// 7. Defer player teleport by one frame so Jolt has finished registering all static floor colliders
 		CallDeferred(nameof(PlacePlayerAtSpawn));
 	}
 
+	// Groups the dead-end GLBs along with the doorway orientation they were modeled in
 	private void BuildVariantPools()
 	{
 		_oneWayDeadends.Clear();
@@ -289,6 +297,7 @@ public partial class CatacombGenerator : Node3D
 		if (TDeadend3Piece != null) _cornerBlockedVariants.Add(new PieceEntry(TDeadend3Piece, DirMask.North | DirMask.West));
 	}
 
+	// Keeps a 1-cell border around the grid edges so the landmark's exterior doors always have room to connect
 	private bool TryPickLandmarkPlacement(int width, int height, RandomNumberGenerator rng, out Vector2I chosenOrigin, out int chosenRotSteps)
 	{
 		var validOrigins = new List<Vector2I>();
@@ -319,9 +328,8 @@ public partial class CatacombGenerator : Node3D
 		return true;
 	}
 
-	// Base CatacombBigLandmarkRoom.glb (rot = 0) occupies 2x2 cells (0,0)=NW, (1,0)=NE, (0,1)=SW, (1,1)=SE:
-	//   Entrance 1: NE (1,0) opening North (-Z)
-	//   Entrance 2: NW (0,0) opening West (-X)
+	// Base CatacombBigLandmarkRoom.glb (rot = 0) spans 2x2 cells: (0,0)=NW, (1,0)=NE, (0,1)=SW, (1,1)=SE.
+	// Its two doorways open North from NE (1,0) and West from NW (0,0); we rotate both with the room.
 	private static List<LandmarkEntrance> GetBigLandmarkEntrances(Vector2I origin, int rotSteps)
 	{
 		var list = new List<LandmarkEntrance>(2);
@@ -353,6 +361,7 @@ public partial class CatacombGenerator : Node3D
 		return c;
 	}
 
+	// Randomized BFS from the existing tunnel network to a target cell, avoiding reserved landmark tiles
 	private static void CarvePathToTarget(
 		Vector2I start,
 		Vector2I target,
@@ -390,6 +399,7 @@ public partial class CatacombGenerator : Node3D
 				break;
 			}
 
+			// Shuffle neighbor order so paths don't always hug the same compass edges
 			for (int i = dirOrder.Count - 1; i > 0; i--)
 			{
 				int j = rng.RandiRange(0, i);
@@ -412,6 +422,7 @@ public partial class CatacombGenerator : Node3D
 		if (!found)
 			return;
 
+		// Walk back from target to the existing network and open doorways along the way
 		Vector2I step = target;
 		while (cameFrom.TryGetValue(step, out var link))
 		{
@@ -428,6 +439,7 @@ public partial class CatacombGenerator : Node3D
 
 	private void SpawnLandmark(Vector2I origin, int rotSteps)
 	{
+		// Pivot sits at the exact center of the 2x2 footprint so 90-degree rotations stay grid-aligned
 		var pivot = new Node3D
 		{
 			Name = $"Landmark_BigRoom_{origin.X}_{origin.Y}",
@@ -436,11 +448,13 @@ public partial class CatacombGenerator : Node3D
 		};
 
 		Node3D instance = BigLandmarkRoomPiece.Instantiate<Node3D>();
+		// Compensates for the Blockbench export pivot offset inside CatacombBigLandmarkRoom.glb
 		instance.Position = new Vector3(1.5625f, 0.0f, 1.5625f);
 		pivot.AddChild(instance);
 		_tilesRoot.AddChild(pivot);
 	}
 
+	// Picks a modular piece matching the cell's doorway count and rotates it until its openings line up
 	private void SpawnTile(Vector2I gridPos, DirMask mask, RandomNumberGenerator rng)
 	{
 		Vector3 worldPos = GridToWorld(gridPos);
@@ -504,7 +518,7 @@ public partial class CatacombGenerator : Node3D
 				}
 				else
 				{
-					// Fallback if no deadend GLBs are assigned
+					// Safety fallback if the deadend GLBs aren't assigned: use a straight hall and plug the back
 					scene = StraightPiece;
 					baseMask = DirMask.East | DirMask.West;
 					DirMask opposite = GetOpposite(mask);
@@ -608,6 +622,7 @@ public partial class CatacombGenerator : Node3D
 			Node3D can = TinCanScene.Instantiate<Node3D>();
 			can.Name = $"StarterTinCan_{i + 1}";
 			can.Position = GridToWorld(SpawnCell) + offsets[i];
+			// Lay the second can on its side so they look naturally tossed on the floor
 			can.Rotation = new Vector3(0.0f, Mathf.DegToRad(i * 45.0f), i == 1 ? Mathf.DegToRad(90.0f) : 0.0f);
 			_tilesRoot.AddChild(can);
 		}
@@ -640,6 +655,7 @@ public partial class CatacombGenerator : Node3D
 		}
 	}
 
+	// Keeps SpawnCell centered at world (0, 0, 0) so coordinates stay small and float-precise
 	public Vector3 GridToWorld(Vector2I gridPos)
 	{
 		float x = (gridPos.X - SpawnCell.X) * TileSize;
@@ -694,7 +710,7 @@ public partial class CatacombGenerator : Node3D
 		return 0;
 	}
 
-	// Rotating +90 deg around +Y maps: North(-Z) -> West(-X) -> South(+Z) -> East(+X) -> North(-Z)
+	// Rotating +90 deg around Godot's +Y axis maps North(-Z) -> West(-X) -> South(+Z) -> East(+X)
 	private static DirMask RotateMaskCcw(DirMask mask, int steps)
 	{
 		DirMask current = mask;

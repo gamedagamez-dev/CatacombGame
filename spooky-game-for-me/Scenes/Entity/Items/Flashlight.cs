@@ -1,6 +1,9 @@
 using Godot;
 using System;
 
+// Physical flashlight prop the player can pick up, drop, and toggle.
+// There's no battery bar on the HUD, so low power is communicated purely through
+// the beam dimming and sputtering as it gets close to dying.
 public partial class Flashlight : RigidBody3D
 {
 	[ExportGroup("Light & Battery")]
@@ -27,12 +30,14 @@ public partial class Flashlight : RigidBody3D
 	public override void _Ready()
 	{
 		_rng.Randomize();
+		// Stops the flashlight from tunneling through thin corridor walls when tossed
 		ContinuousCd = true;
 
 		_spotLight = GetNode<SpotLight3D>("SpotLight3D");
 		_ambientFillLight = GetNodeOrNull<OmniLight3D>("AmbientFillLight");
 		_lensMesh = GetNodeOrNull<MeshInstance3D>("LensMesh");
 
+		// Give the lens its own emissive material so you can still spot it on the floor when dropped
 		if (_lensMesh != null)
 		{
 			_lensMaterial = new StandardMaterial3D
@@ -71,11 +76,12 @@ public partial class Flashlight : RigidBody3D
 			return;
 		}
 
-		// Diegetic dimming & irregular flicker as battery runs low
+		// Below 25% battery the beam starts to lose strength and occasionally sputter;
+		// below 8% it flickers hard and almost cuts out so the player knows it's nearly dead.
 		float baseEnergy = FullLightEnergy;
 		if (ratio < LowBatteryThreshold)
 		{
-			float lowT = ratio / LowBatteryThreshold; // 1 -> 0
+			float lowT = ratio / LowBatteryThreshold;
 			baseEnergy = FullLightEnergy * Mathf.Lerp(0.35f, 1.0f, lowT);
 
 			_flickerTimer -= dt;
@@ -84,11 +90,13 @@ public partial class Flashlight : RigidBody3D
 				bool critical = ratio < CriticalBatteryThreshold;
 				if (_rng.Randf() < (critical ? 0.45f : 0.22f))
 				{
+					// Quick dip in brightness
 					_flickerMultiplier = critical ? _rng.RandfRange(0.05f, 0.4f) : _rng.RandfRange(0.45f, 0.85f);
 					_flickerTimer = _rng.RandfRange(0.03f, 0.11f);
 				}
 				else
 				{
+					// Recover back to steady (dimmed) output for a brief stretch
 					_flickerMultiplier = 1.0f;
 					_flickerTimer = critical ? _rng.RandfRange(0.08f, 0.35f) : _rng.RandfRange(0.25f, 1.1f);
 				}
@@ -104,6 +112,7 @@ public partial class Flashlight : RigidBody3D
 
 	public void Toggle()
 	{
+		// Don't let the player switch it back on once the battery is completely drained
 		if (!IsOn && _battery <= 0.0f)
 			return;
 
@@ -127,6 +136,7 @@ public partial class Flashlight : RigidBody3D
 			_spotLight.LightEnergy = energy;
 		}
 
+		// Keep the tiny peripheral bounce light in sync with the main beam and flicker
 		if (_ambientFillLight != null)
 		{
 			_ambientFillLight.Visible = lit;
