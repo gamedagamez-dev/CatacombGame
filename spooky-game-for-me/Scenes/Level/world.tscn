@@ -30,16 +30,13 @@ ssil_intensity = 0.8
 glow_enabled = true
 glow_intensity = 0.5
 glow_bloom = 0.14
-glow_hdr_threshold = 1.0
 volumetric_fog_enabled = true
 volumetric_fog_density = 0.065
 volumetric_fog_albedo = Color(0.76, 0.78, 0.82, 1)
-volumetric_fog_emission = Color(0, 0, 0, 1)
 volumetric_fog_emission_energy = 0.0
 volumetric_fog_anisotropy = 0.65
 volumetric_fog_length = 26.0
 volumetric_fog_detail_spread = 0.8
-volumetric_fog_ambient_inject = 0.0
 
 [sub_resource type="CameraAttributesPractical" id="CameraAttributesPractical_eye"]
 auto_exposure_enabled = true

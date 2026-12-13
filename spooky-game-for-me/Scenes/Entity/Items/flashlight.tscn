@@ -1,6 +1,6 @@
 [gd_scene format=3 uid="uid://c8flshlght001"]
 
-[ext_resource type="Script" path="res://Scenes/Entity/Items/Flashlight.cs" id="1_flsh"]
+[ext_resource type="Script" uid="uid://br0bc035fv2vk" path="res://Scenes/Entity/Items/Flashlight.cs" id="1_flsh"]
 
 [sub_resource type="CylinderShape3D" id="CylinderShape3D_body"]
 height = 0.28
@@ -26,30 +26,30 @@ top_radius = 0.036
 bottom_radius = 0.036
 height = 0.01
 
-[node name="Flashlight" type="RigidBody3D"]
+[node name="Flashlight" type="RigidBody3D" unique_id=1042880601]
 mass = 0.45
 continuous_cd = true
 script = ExtResource("1_flsh")
 
-[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+[node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=239768120]
 transform = Transform3D(1, 0, 0, 0, -4.371139e-08, -1, 0, 1, -4.371139e-08, 0, 0, 0)
 shape = SubResource("CylinderShape3D_body")
 
-[node name="HandleMesh" type="MeshInstance3D" parent="."]
+[node name="HandleMesh" type="MeshInstance3D" parent="." unique_id=2014700873]
 transform = Transform3D(1, 0, 0, 0, -4.371139e-08, -1, 0, 1, -4.371139e-08, 0, 0, 0.03)
 material_override = SubResource("StandardMaterial3D_body")
 mesh = SubResource("CylinderMesh_handle")
 
-[node name="HeadMesh" type="MeshInstance3D" parent="."]
+[node name="HeadMesh" type="MeshInstance3D" parent="." unique_id=1774704106]
 transform = Transform3D(1, 0, 0, 0, -4.371139e-08, -1, 0, 1, -4.371139e-08, 0, 0, -0.105)
 material_override = SubResource("StandardMaterial3D_body")
 mesh = SubResource("CylinderMesh_head")
 
-[node name="LensMesh" type="MeshInstance3D" parent="."]
+[node name="LensMesh" type="MeshInstance3D" parent="." unique_id=385345892]
 transform = Transform3D(1, 0, 0, 0, -4.371139e-08, -1, 0, 1, -4.371139e-08, 0, 0, -0.141)
 mesh = SubResource("CylinderMesh_lens")
 
-[node name="SpotLight3D" type="SpotLight3D" parent="."]
+[node name="SpotLight3D" type="SpotLight3D" parent="." unique_id=396120463]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -0.15)
 light_color = Color(1, 0.95, 0.86, 1)
 light_energy = 5.5
@@ -63,7 +63,7 @@ spot_attenuation = 1.35
 spot_angle = 28.0
 spot_angle_attenuation = 0.6
 
-[node name="AmbientFillLight" type="OmniLight3D" parent="."]
+[node name="AmbientFillLight" type="OmniLight3D" parent="." unique_id=675961694]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -0.18)
 light_color = Color(0.95, 0.9, 0.8, 1)
 light_energy = 0.055
