@@ -42,6 +42,14 @@ public partial class Player3d : RigidBody3D
 	[Export] public float ProneHeadOffset = -0.06f;
 	[Export] public float ProneLerpSpeed = 2.9f;
 
+	[ExportGroup("Corner Peeking")]
+	[Export] public float PeekDistance = 0.44f;
+	[Export] public float CrouchPeekDistance = 0.36f;
+	[Export] public float PeekRollDeg = 11.0f;
+	[Export] public float PeekDropY = 0.06f;
+	[Export] public float PeekLerpSpeed = 9.5f;
+	[Export] public float PeekWallMargin = 0.22f;
+
 	[ExportGroup("Camera & Headbob")]
 	[Export] public float MouseSensitivity = 0.0022f;
 	[Export] public float MaxPitchDeg = 85.0f;
@@ -120,6 +128,9 @@ public partial class Player3d : RigidBody3D
 
 	private float _camPitchOffset;
 	private float _camRollOffset;
+	private float _peekFactor; // -1 (left) to +1 (right)
+	private float _peekOffsetX;
+	private float _peekDropY;
 
 	private bool _isGrounded;
 	private bool _wasGrounded = true;
@@ -212,6 +223,10 @@ public partial class Player3d : RigidBody3D
 			_stance = PlayerStance.Standing;
 			_camPitchOffset = 0.0f;
 			_camRollOffset = 0.0f;
+			_peekFactor = 0.0f;
+			_peekOffsetX = 0.0f;
+			_peekDropY = 0.0f;
+			_camera.Position = Vector3.Zero;
 			_camera.Rotation = new Vector3(_pitch, 0.0f, 0.0f);
 		}
 		else
@@ -391,6 +406,7 @@ public partial class Player3d : RigidBody3D
 		UpdateGroundState();
 		UpdateTimers(dt);
 		UpdateStance(dt);
+		UpdatePeek(dt);
 		UpdateStamina(dt);
 		UpdateHeadbobAndCameraShake(dt);
 		UpdateFootstepAcoustics(dt);
@@ -440,6 +456,10 @@ public partial class Player3d : RigidBody3D
 		// Brief slowdown while physically dropping onto or pushing up from your stomach
 		if (_stanceTransitionTimer > 0.0f && _stance == PlayerStance.Prone)
 			targetSpeed *= 0.65f;
+
+		// Keep movement deliberate while leaning out around a corner
+		if (Mathf.Abs(_peekFactor) > 0.1f)
+			targetSpeed *= 0.72f;
 
 		Vector3 currentVel = state.LinearVelocity;
 		Vector3 horizontalVel = new Vector3(currentVel.X, 0.0f, currentVel.Z);
@@ -637,11 +657,56 @@ public partial class Player3d : RigidBody3D
 		}
 	}
 
+	// Wall-safe Q/E corner leaning while standing or crouching. Automatically centers when prone.
+	private void UpdatePeek(float dt)
+	{
+		float rawInput = 0.0f;
+		if (_stance != PlayerStance.Prone)
+		{
+			if (Input.IsActionPressed("peek_left")) rawInput -= 1.0f;
+			if (Input.IsActionPressed("peek_right")) rawInput += 1.0f;
+		}
+
+		float maxDist = _stance == PlayerStance.Crouching ? CrouchPeekDistance : PeekDistance;
+		float targetOffsetX = 0.0f;
+		float targetFactor = 0.0f;
+
+		if (Mathf.Abs(rawInput) > 0.01f && maxDist > 0.01f)
+		{
+			// Raycast along Head's right vector so leaning into a wall stops cleanly instead of clipping through stone
+			Vector3 origin = _head.GlobalPosition;
+			Vector3 sideDir = _head.GlobalTransform.Basis.X * rawInput;
+			float allowedDist = maxDist;
+
+			var spaceState = GetWorld3D().DirectSpaceState;
+			var exclude = new Godot.Collections.Array<Rid> { GetRid() };
+			if (_heldBody != null && IsInstanceValid(_heldBody))
+				exclude.Add(_heldBody.GetRid());
+
+			var query = PhysicsRayQueryParameters3D.Create(origin, origin + sideDir * (maxDist + PeekWallMargin));
+			query.Exclude = exclude;
+			var hit = spaceState.IntersectRay(query);
+			if (hit.Count > 0)
+			{
+				Vector3 hitPos = (Vector3)hit["position"];
+				allowedDist = Mathf.Clamp(origin.DistanceTo(hitPos) - PeekWallMargin, 0.0f, maxDist);
+			}
+
+			targetOffsetX = rawInput * allowedDist;
+			targetFactor = targetOffsetX / maxDist;
+		}
+
+		float t = Mathf.Clamp(PeekLerpSpeed * dt, 0.0f, 1.0f);
+		_peekOffsetX = Mathf.Lerp(_peekOffsetX, targetOffsetX, t);
+		_peekFactor = Mathf.Lerp(_peekFactor, targetFactor, t);
+		_peekDropY = Mathf.Abs(_peekFactor) * PeekDropY;
+	}
+
 	private void UpdateStamina(float dt)
 	{
 		Vector2 inputDir = Input.GetVector("move_left", "move_right", "move_forward", "move_backward");
 		bool moving = inputDir.LengthSquared() > 0.01f;
-		bool wantsSprint = Input.IsActionPressed("sprint") && moving && _stance == PlayerStance.Standing && _isGrounded;
+		bool wantsSprint = Input.IsActionPressed("sprint") && moving && _stance == PlayerStance.Standing && _isGrounded && Mathf.Abs(_peekFactor) < 0.15f;
 
 		// Once fully winded, force a short recovery to 25% before sprinting is allowed again
 		if (_exhausted && _stamina >= MaxStamina * 0.25f)
@@ -757,6 +822,11 @@ public partial class Player3d : RigidBody3D
 		{
 			_stanceTrauma = Mathf.Max(0.0f, _stanceTrauma - dt * 2.5f);
 		}
+
+		// Apply sideways peek offset on Camera3D (already yaw-rotated under Head) so leaning always
+		// moves perpendicular to your facing direction and carries the held flashlight around the corner
+		_camera.Position = new Vector3(_peekOffsetX, -_peekDropY, 0.0f);
+		targetRollShake += -_peekFactor * Mathf.DegToRad(PeekRollDeg);
 
 		Vector3 headPos = _head.Position;
 		headPos.Y = Mathf.Lerp(headPos.Y, targetBaseY + bobOffsetY + transitionOffsetY, heightLerpSpeed * 1.45f * dt);
