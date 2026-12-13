@@ -1,0 +1,165 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://Scenes/UI/PauseMenu.cs" id="1_pause"]
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_panel"]
+bg_color = Color(0.055, 0.06, 0.07, 0.94)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.24, 0.26, 0.3, 0.85)
+corner_radius_top_left = 6
+corner_radius_top_right = 6
+corner_radius_bottom_right = 6
+corner_radius_bottom_left = 6
+shadow_color = Color(0, 0, 0, 0.6)
+shadow_size = 18
+
+[node name="PauseMenu" type="CanvasLayer"]
+process_mode = 3
+layer = 10
+script = ExtResource("1_pause")
+
+[node name="Root" type="Control" parent="."]
+visible = false
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="Backdrop" type="ColorRect" parent="Root"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+color = Color(0.015, 0.018, 0.024, 0.72)
+
+[node name="CenterContainer" type="CenterContainer" parent="Root"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="PanelContainer" type="PanelContainer" parent="Root/CenterContainer"]
+custom_minimum_size = Vector2(460, 0)
+layout_mode = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_panel")
+
+[node name="MarginContainer" type="MarginContainer" parent="Root/CenterContainer/PanelContainer"]
+layout_mode = 2
+theme_override_constants/margin_left = 28
+theme_override_constants/margin_top = 24
+theme_override_constants/margin_right = 28
+theme_override_constants/margin_bottom = 24
+
+[node name="VBoxContainer" type="VBoxContainer" parent="Root/CenterContainer/PanelContainer/MarginContainer"]
+layout_mode = 2
+theme_override_constants/separation = 18
+
+[node name="TitleLabel" type="Label" parent="Root/CenterContainer/PanelContainer/MarginContainer/VBoxContainer"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.9, 0.9, 0.88, 1)
+theme_override_font_sizes/font_size = 24
+text = "PAUSED"
+horizontal_alignment = 1
+
+[node name="TopSeparator" type="HSeparator" parent="Root/CenterContainer/PanelContainer/MarginContainer/VBoxContainer"]
+layout_mode = 2
+
+[node name="SettingsGrid" type="GridContainer" parent="Root/CenterContainer/PanelContainer/MarginContainer/VBoxContainer"]
+layout_mode = 2
+theme_override_constants/h_separation = 18
+theme_override_constants/v_separation = 14
+columns = 2
+
+[node name="WindowModeLabel" type="Label" parent="Root/CenterContainer/PanelContainer/MarginContainer/VBoxContainer/SettingsGrid"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.8, 0.82, 0.84, 1)
+text = "Window Mode"
+
+[node name="WindowModeOption" type="OptionButton" parent="Root/CenterContainer/PanelContainer/MarginContainer/VBoxContainer/SettingsGrid"]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="ResolutionLabel" type="Label" parent="Root/CenterContainer/PanelContainer/MarginContainer/VBoxContainer/SettingsGrid"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.8, 0.82, 0.84, 1)
+text = "Resolution"
+
+[node name="ResolutionOption" type="OptionButton" parent="Root/CenterContainer/PanelContainer/MarginContainer/VBoxContainer/SettingsGrid"]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="SensitivityLabel" type="Label" parent="Root/CenterContainer/PanelContainer/MarginContainer/VBoxContainer/SettingsGrid"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.8, 0.82, 0.84, 1)
+text = "Sensitivity"
+
+[node name="SensitivityRow" type="HBoxContainer" parent="Root/CenterContainer/PanelContainer/MarginContainer/VBoxContainer/SettingsGrid"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 10
+
+[node name="SensitivitySlider" type="HSlider" parent="Root/CenterContainer/PanelContainer/MarginContainer/VBoxContainer/SettingsGrid/SensitivityRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+min_value = 0.2
+max_value = 3.0
+step = 0.05
+value = 1.0
+
+[node name="SensitivityValue" type="Label" parent="Root/CenterContainer/PanelContainer/MarginContainer/VBoxContainer/SettingsGrid/SensitivityRow"]
+custom_minimum_size = Vector2(52, 0)
+layout_mode = 2
+theme_override_colors/font_color = Color(0.75, 0.78, 0.8, 1)
+text = "1.00x"
+horizontal_alignment = 2
+
+[node name="VolumeLabel" type="Label" parent="Root/CenterContainer/PanelContainer/MarginContainer/VBoxContainer/SettingsGrid"]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.8, 0.82, 0.84, 1)
+text = "Master Volume"
+
+[node name="VolumeRow" type="HBoxContainer" parent="Root/CenterContainer/PanelContainer/MarginContainer/VBoxContainer/SettingsGrid"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 10
+
+[node name="VolumeSlider" type="HSlider" parent="Root/CenterContainer/PanelContainer/MarginContainer/VBoxContainer/SettingsGrid/VolumeRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 4
+value = 100.0
+
+[node name="VolumeValue" type="Label" parent="Root/CenterContainer/PanelContainer/MarginContainer/VBoxContainer/SettingsGrid/VolumeRow"]
+custom_minimum_size = Vector2(52, 0)
+layout_mode = 2
+theme_override_colors/font_color = Color(0.75, 0.78, 0.8, 1)
+text = "100%"
+horizontal_alignment = 2
+
+[node name="BottomSeparator" type="HSeparator" parent="Root/CenterContainer/PanelContainer/MarginContainer/VBoxContainer"]
+layout_mode = 2
+
+[node name="ButtonRow" type="HBoxContainer" parent="Root/CenterContainer/PanelContainer/MarginContainer/VBoxContainer"]
+layout_mode = 2
+theme_override_constants/separation = 12
+alignment = 1
+
+[node name="ResumeButton" type="Button" parent="Root/CenterContainer/PanelContainer/MarginContainer/VBoxContainer/ButtonRow"]
+custom_minimum_size = Vector2(150, 38)
+layout_mode = 2
+text = "Resume"
+
+[node name="QuitButton" type="Button" parent="Root/CenterContainer/PanelContainer/MarginContainer/VBoxContainer/ButtonRow"]
+custom_minimum_size = Vector2(150, 38)
+layout_mode = 2
+text = "Quit"

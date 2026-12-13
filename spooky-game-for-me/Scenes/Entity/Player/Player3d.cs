@@ -213,13 +213,7 @@ public partial class Player3d : RigidBody3D
 			_head.Rotation = new Vector3(0.0f, _yaw, 0.0f);
 			ApplyCameraRotation();
 		}
-		else if (@event.IsActionPressed("ui_cancel"))
-		{
-			Input.MouseMode = Input.MouseMode == Input.MouseModeEnum.Captured
-				? Input.MouseModeEnum.Visible
-				: Input.MouseModeEnum.Captured;
-		}
-		else if (@event is InputEventMouseButton click && click.Pressed && Input.MouseMode != Input.MouseModeEnum.Captured)
+		else if (@event is InputEventMouseButton click && click.Pressed && !GetTree().Paused && Input.MouseMode != Input.MouseModeEnum.Captured)
 		{
 			Input.MouseMode = Input.MouseModeEnum.Captured;
 			return;
