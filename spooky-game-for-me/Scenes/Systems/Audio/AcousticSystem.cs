@@ -33,16 +33,40 @@ public readonly struct AcousticEvent
 
 public readonly struct AcousticPerception
 {
-	public readonly float PerceivedLoudness; // 0.0 = inaudible
+	public readonly float PerceivedLoudness; // Combined loudest perceived signal (0.0 = inaudible)
+	public readonly float DirectLoudness;    // Signal passing straight through air or stone walls
+	public readonly float BounceLoudness;    // Signal bouncing through corridors around corners
 	public readonly float Distance;
 	public readonly int WallCount;
+	public readonly float WallThickness;     // Estimated meters of solid stone along direct ray
+	public readonly int BounceCount;         // Number of wall reflections on best corridor path (0 if none)
+	public readonly float ReflectedPathLength;
+	public readonly Vector3 ApparentPosition; // Corner bounce point when reflecting, else true source
 	public readonly bool IsMuffled;
 
-	public AcousticPerception(float perceivedLoudness, float distance, int wallCount, bool isMuffled)
+	public bool HasCorridorPath => BounceCount > 0 && BounceLoudness > 0.005f;
+
+	public AcousticPerception(
+		float perceivedLoudness,
+		float directLoudness,
+		float bounceLoudness,
+		float distance,
+		int wallCount,
+		float wallThickness,
+		int bounceCount,
+		float reflectedPathLength,
+		Vector3 apparentPosition,
+		bool isMuffled)
 	{
 		PerceivedLoudness = perceivedLoudness;
+		DirectLoudness = directLoudness;
+		BounceLoudness = bounceLoudness;
 		Distance = distance;
 		WallCount = wallCount;
+		WallThickness = wallThickness;
+		BounceCount = bounceCount;
+		ReflectedPathLength = reflectedPathLength;
+		ApparentPosition = apparentPosition;
 		IsMuffled = isMuffled;
 	}
 }
@@ -54,15 +78,28 @@ public partial class AcousticSystem : Node
 	// Future AI/NPC listeners subscribe here to react to sound events with tunnel-occluded loudness
 	public event Action<AcousticEvent> SoundEmitted;
 
-	[ExportGroup("Propagation Tuning")]
-	[Export] public float WallAttenuationMultiplier = 0.42f; // Loudness kept per stone wall penetrated
-	[Export] public float CornerWrapMultiplier = 0.72f;      // Loudness kept when wrapping around an open corner
-	[Export] public int MaxWallPenetrations = 3;
-	[Export] public uint OcclusionCollisionMask = 1;         // World geometry layer
+	[ExportGroup("Wall Thickness & Muffling")]
+	[Export] public float WallEntryTransmission = 0.56f;   // Initial energy kept upon entering stone
+	[Export] public float StoneAbsorptionPerMeter = 1.05f; // Exponential decay per meter of solid stone
+	[Export] public float MinWallThickness = 0.20f;        // Fallback thickness for thin single-sided planes
+	[Export] public float MaxPenetrableThickness = 4.2f;   // Beyond this thickness, direct sound is inaudible
+	[Export] public int MaxWallRaySteps = 12;
+
+	[ExportGroup("Corridor Bounce & Reverb")]
+	[Export] public int BounceRayCount = 12;               // Horizontal bounce probes around the sound source
+	[Export] public int MaxBounces = 2;                    // Wall bounces per probe (handles L, T, and Z corners)
+	[Export] public float MaxBounceLegDistance = 14.0f;    // Max distance of a single reflection leg
+	[Export] public float BounceEnergyRetention = 0.78f;   // Loudness retained per stone corridor bounce
+	[Export] public float BounceRangeMultiplier = 1.2f;    // Reflected corridor echoes carry slightly farther
+
+	[ExportGroup("Collision & Debug")]
+	[Export] public uint OcclusionCollisionMask = 1;       // World geometry layer
 	[Export] public bool DebugPrintEvents = false;
 
-	private const string DryBusName = "CatacombDry";
-	private const string MuffledBusName = "CatacombMuffled";
+	private const string DirectBusName = "CatacombDirect";
+	private const string ReverbBusName = "CatacombReverb";
+	private const string ThinWallBusName = "CatacombThinWall";
+	private const string ThickWallBusName = "CatacombThickWall";
 
 	private readonly RandomNumberGenerator _rng = new();
 
@@ -79,7 +116,7 @@ public partial class AcousticSystem : Node
 
 	/// <summary>
 	/// Emits a physics-based sound event for both AI detection (via SoundEmitted)
-	/// and player-audible 3D playback with wall-occlusion muffling and tunnel reverb.
+	/// and player-audible 3D playback with corridor bounce reverb and wall-thickness muffling.
 	/// </summary>
 	public void EmitSound(
 		Vector3 position,
@@ -99,40 +136,37 @@ public partial class AcousticSystem : Node
 			PlaySpatialAudio(acousticEvent, audioStream, pitchMin, pitchMax, volumeDbOffset);
 		}
 
-		if (DebugPrintEvents)
-		{
-			GD.Print($"[Acoustic] {soundType} loud={baseLoudness:F2} range={maxRange:F1}m @ {position}");
-		}
-
 		SoundEmitted?.Invoke(acousticEvent);
 	}
 
 	/// <summary>
-	/// Evaluates how loud an AcousticEvent sounds at listenerPosition after distance falloff,
-	/// stone wall occlusion, and simplified open-corner diffraction.
-	/// Used by both AI hearing and player audio muffling.
+	/// Evaluates how loud an AcousticEvent sounds at listenerPosition using both:
+	/// 1) Direct path transmission attenuated dynamically by solid stone wall thickness, and
+	/// 2) Multi-bounce corridor reflection rays so sounds reverberate clearly around corners.
 	/// </summary>
 	public AcousticPerception EvaluatePerception(AcousticEvent soundEvent, Vector3 listenerPosition, Rid? excludeBody = null)
 	{
 		float dist = soundEvent.Position.DistanceTo(listenerPosition);
-		if (dist >= soundEvent.MaxRange || soundEvent.MaxRange <= 0.01f)
+		float maxCheckRange = soundEvent.MaxRange * BounceRangeMultiplier;
+		if (dist >= maxCheckRange || soundEvent.MaxRange <= 0.01f)
 		{
-			return new AcousticPerception(0.0f, dist, 0, false);
+			return new AcousticPerception(0.0f, 0.0f, 0.0f, dist, 0, 0.0f, 0, 0.0f, soundEvent.Position, false);
 		}
 
-		float distanceFactor = 1.0f - (dist / soundEvent.MaxRange);
-		distanceFactor *= distanceFactor; // Quadratic inverse-like falloff feels natural in stone tunnels
+		float directDistFactor = ComputeDistanceFactor(dist, soundEvent.MaxRange);
 
-		// Very close sounds (e.g., player's own feet) don't need wall occlusion checks
+		// Very close sounds (e.g., player's own feet) don't need wall occlusion or bounce probes
 		if (dist < 1.15f)
 		{
-			return new AcousticPerception(soundEvent.BaseLoudness * distanceFactor, dist, 0, false);
+			float closeLoudness = soundEvent.BaseLoudness * directDistFactor;
+			return new AcousticPerception(closeLoudness, closeLoudness, 0.0f, dist, 0, 0.0f, 0, 0.0f, soundEvent.Position, false);
 		}
 
 		World3D world = GetViewport()?.World3D;
 		if (world == null)
 		{
-			return new AcousticPerception(soundEvent.BaseLoudness * distanceFactor, dist, 0, false);
+			float fallbackLoudness = soundEvent.BaseLoudness * directDistFactor;
+			return new AcousticPerception(fallbackLoudness, fallbackLoudness, 0.0f, dist, 0, 0.0f, 0, 0.0f, soundEvent.Position, false);
 		}
 
 		var exclude = new Godot.Collections.Array<Rid>();
@@ -141,77 +175,301 @@ public partial class AcousticSystem : Node
 		if (soundEvent.Source is CollisionObject3D srcCol)
 			exclude.Add(srcCol.GetRid());
 
-		int directWalls = CountWallIntersections(world.DirectSpaceState, soundEvent.Position, listenerPosition, exclude);
+		PhysicsDirectSpaceState3D spaceState = world.DirectSpaceState;
 
-		if (directWalls == 0)
+		// Lift ray slightly off the floor so footsteps and dropped floor props don't immediately clip floor geometry
+		Vector3 rayStart = soundEvent.Position + Vector3.Up * 0.25f;
+
+		// 1) Measure direct path wall count and dynamic solid stone thickness
+		MeasureWallOcclusion(spaceState, rayStart, listenerPosition, exclude, out int wallCount, out float wallThickness);
+
+		if (wallCount == 0)
 		{
-			return new AcousticPerception(soundEvent.BaseLoudness * distanceFactor, dist, 0, false);
+			float openLoudness = soundEvent.BaseLoudness * directDistFactor;
+			return new AcousticPerception(openLoudness, openLoudness, 0.0f, dist, 0, 0.0f, 0, 0.0f, soundEvent.Position, false);
 		}
 
-		// Simplified corner diffraction: if blocked by 1 wall, probe open corridor space around a corner
-		float occlusionFactor = Mathf.Pow(WallAttenuationMultiplier, directWalls);
-		bool muffled = true;
-
-		if (directWalls == 1 && HasOpenCornerPath(world.DirectSpaceState, soundEvent.Position, listenerPosition, exclude))
+		// Compute dynamic through-wall transmission based on measured stone thickness
+		float directLoudness = 0.0f;
+		if (dist < soundEvent.MaxRange && wallThickness < MaxPenetrableThickness)
 		{
-			occlusionFactor = Mathf.Max(occlusionFactor, CornerWrapMultiplier);
+			float thicknessTransmission = WallEntryTransmission * Mathf.Exp(-wallThickness * StoneAbsorptionPerMeter);
+			directLoudness = soundEvent.BaseLoudness * directDistFactor * thicknessTransmission;
 		}
 
-		float perceived = soundEvent.BaseLoudness * distanceFactor * occlusionFactor;
-		return new AcousticPerception(perceived, dist, directWalls, muffled);
+		// 2) Cast multi-bounce corridor rays to detect sound reverberating around corners
+		FindBestCorridorBounce(
+			spaceState,
+			rayStart,
+			listenerPosition,
+			soundEvent.BaseLoudness,
+			soundEvent.MaxRange * BounceRangeMultiplier,
+			exclude,
+			out float bounceLoudness,
+			out int bestBounces,
+			out float bestPathLength,
+			out Vector3 bestBouncePoint
+		);
+
+		float perceived = Mathf.Max(directLoudness, bounceLoudness);
+		bool hasCorridor = bestBounces > 0 && bounceLoudness > 0.005f;
+		Vector3 apparentPos = hasCorridor
+			? bestBouncePoint.Lerp(soundEvent.Position, 0.22f)
+			: soundEvent.Position;
+
+		bool isMuffled = !hasCorridor || directLoudness > bounceLoudness;
+
+		return new AcousticPerception(
+			perceived,
+			directLoudness,
+			bounceLoudness,
+			dist,
+			wallCount,
+			wallThickness,
+			bestBounces,
+			bestPathLength,
+			apparentPos,
+			isMuffled
+		);
 	}
 
-	private int CountWallIntersections(PhysicsDirectSpaceState3D spaceState, Vector3 from, Vector3 to, Godot.Collections.Array<Rid> exclude)
+	private void MeasureWallOcclusion(
+		PhysicsDirectSpaceState3D spaceState,
+		Vector3 from,
+		Vector3 to,
+		Godot.Collections.Array<Rid> exclude,
+		out int wallCount,
+		out float totalThickness)
 	{
-		int hits = 0;
-		Vector3 dir = to - from;
-		float totalLen = dir.Length();
-		if (totalLen < 0.05f)
-			return 0;
+		wallCount = 0;
+		totalThickness = 0.0f;
 
-		Vector3 dirNorm = dir / totalLen;
+		Vector3 delta = to - from;
+		float totalLen = delta.Length();
+		if (totalLen < 0.05f)
+			return;
+
+		Vector3 dir = delta / totalLen;
+		var hitPoints = new List<Vector3>(MaxWallRaySteps);
 		Vector3 cursor = from;
 
-		for (int i = 0; i < MaxWallPenetrations; i++)
+		for (int i = 0; i < MaxWallRaySteps; i++)
 		{
-			if (cursor.DistanceTo(to) < 0.12f)
+			if (cursor.DistanceTo(to) < 0.08f)
 				break;
 
 			var query = PhysicsRayQueryParameters3D.Create(cursor, to, OcclusionCollisionMask, exclude);
+			query.HitBackFaces = true;
 			var result = spaceState.IntersectRay(query);
 			if (result.Count == 0)
 				break;
 
-			hits++;
 			Vector3 hitPos = (Vector3)result["position"];
-			// Step past the thin wall surface (0.22m clears 0.125m Blockbench walls)
-			cursor = hitPos + dirNorm * 0.22f;
+			hitPoints.Add(hitPos);
+			cursor = hitPos + dir * 0.04f;
 		}
 
-		return hits;
+		if (hitPoints.Count == 0)
+			return;
+
+		// Estimate solid rock thickness across consecutive hit segments:
+		// - Thin segments (<= 0.65m) are wall slabs or back-to-back room walls.
+		// - Wider gaps (> 0.65m) are checked vertically: if no floor+ceiling exists, it's solid uncarved rock.
+		int idx = 0;
+		while (idx < hitPoints.Count)
+		{
+			if (idx + 1 < hitPoints.Count)
+			{
+				Vector3 p0 = hitPoints[idx];
+				Vector3 p1 = hitPoints[idx + 1];
+				float segLen = p0.DistanceTo(p1);
+
+				if (segLen <= 0.65f)
+				{
+					wallCount++;
+					totalThickness += Mathf.Max(segLen, MinWallThickness);
+					idx += 2;
+					continue;
+				}
+
+				Vector3 mid = (p0 + p1) * 0.5f;
+				if (!IsInsideHollowCorridor(spaceState, mid, exclude))
+				{
+					// Uncarved solid subterranean rock between non-adjacent rooms
+					wallCount++;
+					totalThickness += segLen;
+					idx += 2;
+					continue;
+				}
+			}
+
+			// Single-sided wall hit or entry before an open intermediate room
+			wallCount++;
+			totalThickness += MinWallThickness;
+			idx++;
+		}
 	}
 
-	private bool HasOpenCornerPath(PhysicsDirectSpaceState3D spaceState, Vector3 from, Vector3 to, Godot.Collections.Array<Rid> exclude)
+	private bool IsInsideHollowCorridor(PhysicsDirectSpaceState3D spaceState, Vector3 point, Godot.Collections.Array<Rid> exclude)
 	{
-		Vector3 mid = (from + to) * 0.5f;
-		Vector3 side = (to - from).Cross(Vector3.Up);
-		if (side.LengthSquared() < 0.0001f)
+		var downQuery = PhysicsRayQueryParameters3D.Create(point, point - Vector3.Up * 2.6f, OcclusionCollisionMask, exclude);
+		if (spaceState.IntersectRay(downQuery).Count == 0)
 			return false;
-		side = side.Normalized() * 1.4f;
 
-		Vector3[] probes = { mid + side, mid - side };
-		foreach (Vector3 probe in probes)
+		var upQuery = PhysicsRayQueryParameters3D.Create(point, point + Vector3.Up * 2.6f, OcclusionCollisionMask, exclude);
+		return spaceState.IntersectRay(upQuery).Count > 0;
+	}
+
+	private void FindBestCorridorBounce(
+		PhysicsDirectSpaceState3D spaceState,
+		Vector3 sourcePos,
+		Vector3 listenerPos,
+		float baseLoudness,
+		float maxBounceRange,
+		Godot.Collections.Array<Rid> exclude,
+		out float bestLoudness,
+		out int bestBounces,
+		out float bestPathLength,
+		out Vector3 bestBouncePoint)
+	{
+		bestLoudness = 0.0f;
+		bestBounces = 0;
+		bestPathLength = 0.0f;
+		bestBouncePoint = sourcePos;
+
+		int rayCount = Mathf.Max(4, BounceRayCount);
+		float angleStep = Mathf.Tau / rayCount;
+
+		// Bias ring orientation toward listener so cardinal corridor directions are always sampled cleanly
+		Vector3 toListenerFlat = listenerPos - sourcePos;
+		toListenerFlat.Y = 0.0f;
+		float baseAngle = toListenerFlat.LengthSquared() > 0.001f
+			? Mathf.Atan2(toListenerFlat.X, toListenerFlat.Z)
+			: 0.0f;
+
+		for (int i = 0; i < rayCount; i++)
 		{
-			var q1 = PhysicsRayQueryParameters3D.Create(from, probe, OcclusionCollisionMask, exclude);
-			if (spaceState.IntersectRay(q1).Count > 0)
-				continue;
+			float angle = baseAngle + i * angleStep;
+			Vector3 rayDir = new Vector3(Mathf.Sin(angle), 0.0f, Mathf.Cos(angle));
 
-			var q2 = PhysicsRayQueryParameters3D.Create(probe, to, OcclusionCollisionMask, exclude);
-			if (spaceState.IntersectRay(q2).Count == 0)
-				return true;
+			TraceBounceRay(
+				spaceState,
+				sourcePos,
+				rayDir,
+				listenerPos,
+				baseLoudness,
+				maxBounceRange,
+				exclude,
+				ref bestLoudness,
+				ref bestBounces,
+				ref bestPathLength,
+				ref bestBouncePoint
+			);
 		}
 
-		return false;
+		// Also probe two angled ceiling bounces (helpful in arched tunnels or over low obstacles)
+		if (toListenerFlat.LengthSquared() > 0.001f)
+		{
+			Vector3 forwardFlat = toListenerFlat.Normalized();
+			Vector3 rightFlat = forwardFlat.Cross(Vector3.Up).Normalized();
+			Vector3[] ceilingDirs =
+			{
+				(forwardFlat + Vector3.Up * 0.55f).Normalized(),
+				(forwardFlat * 0.7f + rightFlat * 0.5f + Vector3.Up * 0.45f).Normalized(),
+				(forwardFlat * 0.7f - rightFlat * 0.5f + Vector3.Up * 0.45f).Normalized()
+			};
+
+			foreach (Vector3 dir in ceilingDirs)
+			{
+				TraceBounceRay(
+					spaceState,
+					sourcePos,
+					dir,
+					listenerPos,
+					baseLoudness,
+					maxBounceRange,
+					exclude,
+					ref bestLoudness,
+					ref bestBounces,
+					ref bestPathLength,
+					ref bestBouncePoint
+				);
+			}
+		}
+	}
+
+	private void TraceBounceRay(
+		PhysicsDirectSpaceState3D spaceState,
+		Vector3 startPos,
+		Vector3 startDir,
+		Vector3 listenerPos,
+		float baseLoudness,
+		float maxBounceRange,
+		Godot.Collections.Array<Rid> exclude,
+		ref float bestLoudness,
+		ref int bestBounces,
+		ref float bestPathLength,
+		ref Vector3 bestBouncePoint)
+	{
+		Vector3 origin = startPos;
+		Vector3 dir = startDir;
+		float traveled = 0.0f;
+
+		for (int bounce = 1; bounce <= MaxBounces; bounce++)
+		{
+			float remaining = maxBounceRange - traveled;
+			if (remaining < 0.5f)
+				break;
+
+			float legCap = Mathf.Min(MaxBounceLegDistance, remaining);
+			var query = PhysicsRayQueryParameters3D.Create(origin, origin + dir * legCap, OcclusionCollisionMask, exclude);
+			var hit = spaceState.IntersectRay(query);
+			if (hit.Count == 0)
+				break;
+
+			Vector3 hitPos = (Vector3)hit["position"];
+			Vector3 hitNormal = (Vector3)hit["normal"];
+			float legDist = origin.DistanceTo(hitPos);
+			traveled += legDist;
+
+			// Pull slightly off the wall surface along the normal to avoid self-hits
+			Vector3 bouncePoint = hitPos + hitNormal * 0.14f;
+
+			// Check if this bounce point has a clear line-of-sight into the listener's corridor
+			float distToListener = bouncePoint.DistanceTo(listenerPos);
+			float totalPath = traveled + distToListener;
+			if (totalPath < maxBounceRange)
+			{
+				var losQuery = PhysicsRayQueryParameters3D.Create(bouncePoint, listenerPos, OcclusionCollisionMask, exclude);
+				if (spaceState.IntersectRay(losQuery).Count == 0)
+				{
+					float distFactor = ComputeDistanceFactor(totalPath, maxBounceRange);
+					float bounceFactor = Mathf.Pow(BounceEnergyRetention, bounce);
+					float candidateLoudness = baseLoudness * distFactor * bounceFactor;
+
+					if (candidateLoudness > bestLoudness)
+					{
+						bestLoudness = candidateLoudness;
+						bestBounces = bounce;
+						bestPathLength = totalPath;
+						bestBouncePoint = bouncePoint;
+					}
+				}
+			}
+
+			// Reflect ray off the corridor wall for the next bounce
+			dir = dir.Bounce(hitNormal).Normalized();
+			origin = bouncePoint;
+		}
+	}
+
+	private static float ComputeDistanceFactor(float distance, float maxRange)
+	{
+		if (distance >= maxRange || maxRange <= 0.01f)
+			return 0.0f;
+
+		float t = 1.0f - (distance / maxRange);
+		return t * t;
 	}
 
 	private void PlaySpatialAudio(AcousticEvent soundEvent, AudioStream stream, float pitchMin, float pitchMax, float volumeDbOffset)
@@ -219,74 +477,208 @@ public partial class AcousticSystem : Node
 		Camera3D listenerCam = GetViewport()?.GetCamera3D();
 		Vector3 listenerPos = listenerCam != null ? listenerCam.GlobalPosition : soundEvent.Position;
 
-		AcousticPerception perception = EvaluatePerception(soundEvent, listenerPos);
-		if (perception.PerceivedLoudness <= 0.005f)
+		AcousticPerception p = EvaluatePerception(soundEvent, listenerPos);
+
+		if (DebugPrintEvents)
+		{
+			GD.Print($"[Acoustic] {soundEvent.SoundType} dist={p.Distance:F1}m walls={p.WallCount} thick={p.WallThickness:F2}m bounces={p.BounceCount} path={p.ReflectedPathLength:F1}m direct={p.DirectLoudness:F2} bounce={p.BounceLoudness:F2}");
+		}
+
+		if (p.PerceivedLoudness <= 0.012f)
 			return;
 
+		// Case 1: Clear direct line-of-sight
+		if (p.WallCount == 0)
+		{
+			SpawnAudioPlayer(
+				soundEvent.Position,
+				stream,
+				DirectBusName,
+				soundEvent.MaxRange,
+				p.DirectLoudness,
+				_rng.RandfRange(pitchMin, pitchMax),
+				volumeDbOffset
+			);
+			return;
+		}
+
+		// Case 2: Around a corner — clear corridor reverberation from the bounce point
+		if (p.HasCorridorPath)
+		{
+			float bouncePitchMul = p.BounceCount >= 2 ? 0.96f : 0.99f;
+			SpawnAudioPlayer(
+				p.ApparentPosition,
+				stream,
+				ReverbBusName,
+				soundEvent.MaxRange * BounceRangeMultiplier,
+				p.BounceLoudness,
+				_rng.RandfRange(pitchMin, pitchMax) * bouncePitchMul,
+				volumeDbOffset + 1.0f // Let corridor reflections read clearly around bends
+			);
+
+			// If the player is also right on the other side of a thin wall, layer a subtle muffled thud through the stone
+			if (p.DirectLoudness > 0.09f && p.WallThickness <= 1.15f)
+			{
+				SpawnAudioPlayer(
+					soundEvent.Position,
+					stream,
+					ThinWallBusName,
+					soundEvent.MaxRange,
+					p.DirectLoudness * 0.55f,
+					_rng.RandfRange(pitchMin, pitchMax) * 0.88f,
+					volumeDbOffset - 4.0f
+				);
+			}
+			return;
+		}
+
+		// Case 3: Purely through-wall (no corridor reflection path) — muffle dynamically by stone thickness
+		if (p.DirectLoudness <= 0.015f)
+			return;
+
+		bool isThinWall = p.WallThickness <= 1.25f;
+		string wallBus = isThinWall ? ThinWallBusName : ThickWallBusName;
+		float wallPitchMul = isThinWall ? 0.90f : 0.80f;
+		float extraWallDb = Mathf.Clamp(-p.WallThickness * 3.8f, -18.0f, 0.0f);
+
+		SpawnAudioPlayer(
+			soundEvent.Position,
+			stream,
+			wallBus,
+			soundEvent.MaxRange,
+			p.DirectLoudness,
+			_rng.RandfRange(pitchMin, pitchMax) * wallPitchMul,
+			volumeDbOffset + extraWallDb
+		);
+	}
+
+	private void SpawnAudioPlayer(
+		Vector3 worldPos,
+		AudioStream stream,
+		string busName,
+		float maxDistance,
+		float perceivedLoudness,
+		float pitchScale,
+		float volumeDbOffset)
+	{
 		var player = new AudioStreamPlayer3D
 		{
 			Stream = stream,
-			Bus = perception.IsMuffled ? MuffledBusName : DryBusName,
-			MaxDistance = soundEvent.MaxRange,
-			UnitSize = Mathf.Clamp(soundEvent.MaxRange * 0.28f, 1.5f, 8.0f),
+			Bus = busName,
+			MaxDistance = maxDistance,
+			UnitSize = Mathf.Clamp(maxDistance * 0.32f, 1.8f, 9.0f),
 			AttenuationModel = AudioStreamPlayer3D.AttenuationModelEnum.InverseDistance,
-			PitchScale = _rng.RandfRange(pitchMin, pitchMax) * (perception.IsMuffled ? 0.92f : 1.0f)
+			PitchScale = Mathf.Clamp(pitchScale, 0.5f, 2.0f)
 		};
 
-		// Map baseLoudness and wall occlusion into dB
-		float wallDbPenalty = perception.IsMuffled ? -6.5f * perception.WallCount : 0.0f;
-		float loudnessDb = Mathf.LinearToDb(Mathf.Clamp(soundEvent.BaseLoudness, 0.08f, 2.0f));
-		player.VolumeDb = Mathf.Clamp(loudnessDb + wallDbPenalty + volumeDbOffset, -32.0f, 6.0f);
+		float loudnessDb = Mathf.LinearToDb(Mathf.Clamp(perceivedLoudness, 0.02f, 2.0f));
+		player.VolumeDb = Mathf.Clamp(loudnessDb + volumeDbOffset, -36.0f, 6.0f);
 
 		Node sceneRoot = GetTree().CurrentScene ?? this;
 		sceneRoot.AddChild(player);
-		player.GlobalPosition = soundEvent.Position;
+		player.GlobalPosition = worldPos;
 		player.Finished += () => player.QueueFree();
 		player.Play();
 	}
 
 	private static void EnsureAcousticAudioBuses()
 	{
-		if (AudioServer.GetBusIndex(DryBusName) == -1)
+		// 1. Direct line-of-sight: crisp sound with natural limestone tunnel ambience
+		if (AudioServer.GetBusIndex(DirectBusName) == -1)
 		{
 			int idx = AudioServer.BusCount;
 			AudioServer.AddBus(idx);
-			AudioServer.SetBusName(idx, DryBusName);
+			AudioServer.SetBusName(idx, DirectBusName);
 			AudioServer.SetBusSend(idx, "Master");
 
 			var tunnelReverb = new AudioEffectReverb
 			{
 				RoomSize = 0.42f,
-				Damping = 0.48f,
-				Spread = 0.75f,
+				Damping = 0.46f,
+				Spread = 0.78f,
+				PredelayMsec = 14.0f,
+				PredelayFeedback = 0.15f,
 				Wet = 0.24f,
-				Dry = 0.92f
+				Dry = 0.94f
 			};
 			AudioServer.AddBusEffect(idx, tunnelReverb);
 		}
 
-		if (AudioServer.GetBusIndex(MuffledBusName) == -1)
+		// 2. Around-the-corner corridor bounce: clear, reverberant echo wrapping down stone passages
+		if (AudioServer.GetBusIndex(ReverbBusName) == -1)
 		{
 			int idx = AudioServer.BusCount;
 			AudioServer.AddBus(idx);
-			AudioServer.SetBusName(idx, MuffledBusName);
+			AudioServer.SetBusName(idx, ReverbBusName);
+			AudioServer.SetBusSend(idx, "Master");
+
+			var gentleRollOff = new AudioEffectLowPassFilter
+			{
+				CutoffHz = 3400.0f,
+				Resonance = 0.5f
+			};
+			var corridorReverb = new AudioEffectReverb
+			{
+				RoomSize = 0.64f,
+				Damping = 0.36f,
+				Spread = 0.90f,
+				PredelayMsec = 26.0f,
+				PredelayFeedback = 0.28f,
+				Wet = 0.54f,
+				Dry = 0.78f
+			};
+			AudioServer.AddBusEffect(idx, gentleRollOff);
+			AudioServer.AddBusEffect(idx, corridorReverb);
+		}
+
+		// 3. Thin wall occlusion: vaguely audible muffled sound from the other side of a wall
+		if (AudioServer.GetBusIndex(ThinWallBusName) == -1)
+		{
+			int idx = AudioServer.BusCount;
+			AudioServer.AddBus(idx);
+			AudioServer.SetBusName(idx, ThinWallBusName);
 			AudioServer.SetBusSend(idx, "Master");
 
 			var lowPass = new AudioEffectLowPassFilter
 			{
-				CutoffHz = 650.0f,
-				Resonance = 0.55f
+				CutoffHz = 900.0f,
+				Resonance = 0.52f
 			};
-			var muffledReverb = new AudioEffectReverb
+			var wallReverb = new AudioEffectReverb
 			{
-				RoomSize = 0.56f,
-				Damping = 0.65f,
+				RoomSize = 0.54f,
+				Damping = 0.68f,
 				Spread = 0.85f,
-				Wet = 0.36f,
-				Dry = 0.75f
+				Wet = 0.34f,
+				Dry = 0.72f
 			};
 			AudioServer.AddBusEffect(idx, lowPass);
-			AudioServer.AddBusEffect(idx, muffledReverb);
+			AudioServer.AddBusEffect(idx, wallReverb);
+		}
+
+		// 4. Thick stone occlusion: deep, barely-audible low rumble only
+		if (AudioServer.GetBusIndex(ThickWallBusName) == -1)
+		{
+			int idx = AudioServer.BusCount;
+			AudioServer.AddBus(idx);
+			AudioServer.SetBusName(idx, ThickWallBusName);
+			AudioServer.SetBusSend(idx, "Master");
+
+			var deepLowPass = new AudioEffectLowPassFilter
+			{
+				CutoffHz = 320.0f,
+				Resonance = 0.45f
+			};
+			var deepReverb = new AudioEffectReverb
+			{
+				RoomSize = 0.62f,
+				Damping = 0.82f,
+				Spread = 0.90f,
+				Wet = 0.42f,
+				Dry = 0.55f
+			};
+			AudioServer.AddBusEffect(idx, deepLowPass);
+			AudioServer.AddBusEffect(idx, deepReverb);
 		}
 	}
 }
