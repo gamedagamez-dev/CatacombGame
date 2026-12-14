@@ -2,6 +2,7 @@
 
 [ext_resource type="Script" uid="uid://bblpcayuak618" path="res://Scenes/Entity/Player/Player3d.cs" id="1_ab5dg"]
 [ext_resource type="PackedScene" path="res://Scenes/UI/pause_menu.tscn" id="2_pause"]
+[ext_resource type="PackedScene" path="res://Scenes/Entity/Player/player_satchel.tscn" id="3_satchel"]
 
 [sub_resource type="PhysicsMaterial" id="PhysicsMaterial_player"]
 friction = 0.0
@@ -70,6 +71,8 @@ target_position = Vector3(0, 0, -2.6)
 
 [node name="GrabTarget" type="Marker3D" parent="Head/Camera3D" unique_id=912340114]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -1.6)
+
+[node name="PlayerSatchel" parent="Head/Camera3D" instance=ExtResource("3_satchel")]
 
 [node name="DustMotes" type="GPUParticles3D" parent="Head"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4)

@@ -1,0 +1,177 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://Scenes/Entity/Player/PlayerSatchel.cs" id="1_satchel"]
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_canvas"]
+albedo_color = Color(0.24, 0.22, 0.17, 1)
+roughness = 0.95
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_lining"]
+albedo_color = Color(0.13, 0.11, 0.09, 1)
+roughness = 0.98
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_leather"]
+albedo_color = Color(0.19, 0.13, 0.09, 1)
+roughness = 0.78
+
+[sub_resource type="BoxMesh" id="BoxMesh_base"]
+size = Vector3(0.46, 0.03, 0.24)
+
+[sub_resource type="BoxMesh" id="BoxMesh_backwall"]
+size = Vector3(0.46, 0.18, 0.025)
+
+[sub_resource type="BoxMesh" id="BoxMesh_frontwall"]
+size = Vector3(0.46, 0.13, 0.025)
+
+[sub_resource type="BoxMesh" id="BoxMesh_sidewall"]
+size = Vector3(0.025, 0.16, 0.24)
+
+[sub_resource type="BoxMesh" id="BoxMesh_divider"]
+size = Vector3(0.014, 0.10, 0.19)
+
+[sub_resource type="BoxMesh" id="BoxMesh_flap"]
+size = Vector3(0.46, 0.02, 0.25)
+
+[sub_resource type="BoxMesh" id="BoxMesh_strap"]
+size = Vector3(0.035, 0.024, 0.255)
+
+[sub_resource type="BoxMesh" id="BoxMesh_pad"]
+size = Vector3(0.12, 0.008, 0.095)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_slot"]
+size = Vector3(0.13, 0.14, 0.105)
+
+[node name="PlayerSatchel" type="Node3D"]
+script = ExtResource("1_satchel")
+
+[node name="BagVisual" type="Node3D" parent="."]
+
+[node name="Base" type="MeshInstance3D" parent="BagVisual"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.075, 0)
+material_override = SubResource("StandardMaterial3D_lining")
+mesh = SubResource("BoxMesh_base")
+
+[node name="BackWall" type="MeshInstance3D" parent="BagVisual"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -0.11)
+material_override = SubResource("StandardMaterial3D_canvas")
+mesh = SubResource("BoxMesh_backwall")
+
+[node name="FrontWall" type="MeshInstance3D" parent="BagVisual"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.025, 0.11)
+material_override = SubResource("StandardMaterial3D_canvas")
+mesh = SubResource("BoxMesh_frontwall")
+
+[node name="LeftWall" type="MeshInstance3D" parent="BagVisual"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.22, -0.01, 0)
+material_override = SubResource("StandardMaterial3D_canvas")
+mesh = SubResource("BoxMesh_sidewall")
+
+[node name="RightWall" type="MeshInstance3D" parent="BagVisual"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.22, -0.01, 0)
+material_override = SubResource("StandardMaterial3D_canvas")
+mesh = SubResource("BoxMesh_sidewall")
+
+[node name="DividerLeft" type="MeshInstance3D" parent="BagVisual"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.072, -0.02, 0)
+material_override = SubResource("StandardMaterial3D_lining")
+mesh = SubResource("BoxMesh_divider")
+
+[node name="DividerRight" type="MeshInstance3D" parent="BagVisual"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.072, -0.02, 0)
+material_override = SubResource("StandardMaterial3D_lining")
+mesh = SubResource("BoxMesh_divider")
+
+[node name="FlapPivot" type="Node3D" parent="BagVisual"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.09, -0.115)
+
+[node name="FlapMesh" type="MeshInstance3D" parent="BagVisual/FlapPivot"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0.12)
+material_override = SubResource("StandardMaterial3D_canvas")
+mesh = SubResource("BoxMesh_flap")
+
+[node name="LeftStrap" type="MeshInstance3D" parent="BagVisual/FlapPivot"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.13, 0.004, 0.12)
+material_override = SubResource("StandardMaterial3D_leather")
+mesh = SubResource("BoxMesh_strap")
+
+[node name="RightStrap" type="MeshInstance3D" parent="BagVisual/FlapPivot"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.13, 0.004, 0.12)
+material_override = SubResource("StandardMaterial3D_leather")
+mesh = SubResource("BoxMesh_strap")
+
+[node name="Slots" type="Node3D" parent="."]
+
+[node name="Slot1" type="Area3D" parent="Slots"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.145, -0.01, -0.045)
+collision_layer = 8
+collision_mask = 0
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Slots/Slot1"]
+shape = SubResource("BoxShape3D_slot")
+
+[node name="Pad" type="MeshInstance3D" parent="Slots/Slot1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.045, 0)
+mesh = SubResource("BoxMesh_pad")
+
+[node name="Anchor" type="Marker3D" parent="Slots/Slot1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.01, 0)
+
+[node name="Slot2" type="Area3D" parent="Slots"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.01, -0.045)
+collision_layer = 8
+collision_mask = 0
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Slots/Slot2"]
+shape = SubResource("BoxShape3D_slot")
+
+[node name="Pad" type="MeshInstance3D" parent="Slots/Slot2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.045, 0)
+mesh = SubResource("BoxMesh_pad")
+
+[node name="Anchor" type="Marker3D" parent="Slots/Slot2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.01, 0)
+
+[node name="Slot3" type="Area3D" parent="Slots"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.145, -0.01, -0.045)
+collision_layer = 8
+collision_mask = 0
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Slots/Slot3"]
+shape = SubResource("BoxShape3D_slot")
+
+[node name="Pad" type="MeshInstance3D" parent="Slots/Slot3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.045, 0)
+mesh = SubResource("BoxMesh_pad")
+
+[node name="Anchor" type="Marker3D" parent="Slots/Slot3"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.01, 0)
+
+[node name="Slot4" type="Area3D" parent="Slots"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.075, -0.015, 0.055)
+collision_layer = 8
+collision_mask = 0
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Slots/Slot4"]
+shape = SubResource("BoxShape3D_slot")
+
+[node name="Pad" type="MeshInstance3D" parent="Slots/Slot4"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.045, 0)
+mesh = SubResource("BoxMesh_pad")
+
+[node name="Anchor" type="Marker3D" parent="Slots/Slot4"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.01, 0)
+
+[node name="Slot5" type="Area3D" parent="Slots"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.075, -0.015, 0.055)
+collision_layer = 8
+collision_mask = 0
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Slots/Slot5"]
+shape = SubResource("BoxShape3D_slot")
+
+[node name="Pad" type="MeshInstance3D" parent="Slots/Slot5"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.045, 0)
+mesh = SubResource("BoxMesh_pad")
+
+[node name="Anchor" type="Marker3D" parent="Slots/Slot5"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.01, 0)

@@ -94,8 +94,9 @@ public partial class Player3d : RigidBody3D
 	public PlayerStance CurrentStance => _stance;
 	public bool IsNoclip => _isNoclip;
 	public bool IsFullbright => _isFullbright;
+	public bool IsSatchelOpen => _satchel != null && _satchel.IsOpen;
 	public RigidBody3D HeldBody => _heldBody;
-	public bool CanGrabTarget => _heldBody == null && !_isNoclip && _grabRay != null && _grabRay.IsColliding() && _grabRay.GetCollider() is RigidBody3D body && body != this;
+	public bool CanGrabTarget => _heldBody == null && !_isNoclip && !IsSatchelOpen && _grabRay != null && _grabRay.IsColliding() && _grabRay.GetCollider() is RigidBody3D body && body != this;
 
 	private Node3D _head;
 	private Camera3D _camera;
@@ -105,6 +106,7 @@ public partial class Player3d : RigidBody3D
 	private ShapeCast3D _headroomCast;
 	private RayCast3D _grabRay;
 	private Marker3D _grabTarget;
+	private PlayerSatchel _satchel;
 
 	private float _yaw;
 	private float _pitch;
@@ -178,6 +180,7 @@ public partial class Player3d : RigidBody3D
 		_headroomCast = GetNode<ShapeCast3D>("HeadroomCast");
 		_grabRay = GetNode<RayCast3D>("Head/Camera3D/GrabRay");
 		_grabTarget = GetNode<Marker3D>("Head/Camera3D/GrabTarget");
+		_satchel = GetNodeOrNull<PlayerSatchel>("Head/Camera3D/PlayerSatchel");
 
 		if (FootstepSound == null && ResourceLoader.Exists("res://Assets/SoundAssets/Footstep.ogg"))
 		{
@@ -212,6 +215,7 @@ public partial class Player3d : RigidBody3D
 
 		if (_isNoclip)
 		{
+			CloseSatchel();
 			ReleaseGrabbedBody();
 			Freeze = true;
 			_collisionShape.Disabled = true;
@@ -327,7 +331,7 @@ public partial class Player3d : RigidBody3D
 			_head.Rotation = new Vector3(0.0f, _yaw, 0.0f);
 			ApplyCameraRotation();
 		}
-		else if (@event is InputEventMouseButton click && click.Pressed && !GetTree().Paused && Input.MouseMode != Input.MouseModeEnum.Captured)
+		else if (@event is InputEventMouseButton click && click.Pressed && !GetTree().Paused && !IsSatchelOpen && Input.MouseMode != Input.MouseModeEnum.Captured)
 		{
 			Input.MouseMode = Input.MouseModeEnum.Captured;
 			return;
@@ -346,6 +350,16 @@ public partial class Player3d : RigidBody3D
 		}
 
 		if (_isNoclip)
+			return;
+
+		if (@event.IsActionPressed("toggle_satchel") && _satchel != null)
+		{
+			_satchel.Toggle();
+			GetViewport().SetInputAsHandled();
+			return;
+		}
+
+		if (IsSatchelOpen)
 			return;
 
 		if (@event.IsActionPressed("prone"))
@@ -457,9 +471,11 @@ public partial class Player3d : RigidBody3D
 		if (_stanceTransitionTimer > 0.0f && _stance == PlayerStance.Prone)
 			targetSpeed *= 0.65f;
 
-		// Keep movement deliberate while leaning out around a corner
+		// Keep movement deliberate while leaning out around a corner or rummaging in the satchel
 		if (Mathf.Abs(_peekFactor) > 0.1f)
 			targetSpeed *= 0.72f;
+		if (IsSatchelOpen)
+			targetSpeed *= 0.55f;
 
 		Vector3 currentVel = state.LinearVelocity;
 		Vector3 horizontalVel = new Vector3(currentVel.X, 0.0f, currentVel.Z);
@@ -706,7 +722,7 @@ public partial class Player3d : RigidBody3D
 	{
 		Vector2 inputDir = Input.GetVector("move_left", "move_right", "move_forward", "move_backward");
 		bool moving = inputDir.LengthSquared() > 0.01f;
-		bool wantsSprint = Input.IsActionPressed("sprint") && moving && _stance == PlayerStance.Standing && _isGrounded && Mathf.Abs(_peekFactor) < 0.15f;
+		bool wantsSprint = Input.IsActionPressed("sprint") && moving && _stance == PlayerStance.Standing && _isGrounded && Mathf.Abs(_peekFactor) < 0.15f && !IsSatchelOpen;
 
 		// Once fully winded, force a short recovery to 25% before sprinting is allowed again
 		if (_exhausted && _stamina >= MaxStamina * 0.25f)
@@ -865,6 +881,7 @@ public partial class Player3d : RigidBody3D
 				0.85f,
 				Mathf.Lerp(-6.0f, -2.0f, impactStrength)
 			);
+			_satchel?.NotifyHeavyMovement(GlobalPosition, impactStrength);
 			_footstepDistanceAccum = 0.0f;
 		}
 
@@ -931,6 +948,7 @@ public partial class Player3d : RigidBody3D
 			pitchMin = 1.04f;
 			pitchMax = 1.18f;
 			volumeDbOffset = -4.5f;
+			_satchel?.NotifyHeavyMovement(GlobalPosition, 0.75f);
 		}
 		else
 		{
@@ -952,6 +970,47 @@ public partial class Player3d : RigidBody3D
 			pitchMax,
 			volumeDbOffset
 		);
+	}
+
+	public void CloseSatchel()
+	{
+		_satchel?.SetOpen(false);
+	}
+
+	// Hands the currently held body over to the satchel without dropping it on the floor
+	public RigidBody3D DetachHeldBodyForStow()
+	{
+		if (_heldBody == null || !IsInstanceValid(_heldBody))
+			return null;
+
+		RigidBody3D body = _heldBody;
+		ReleaseGrabbedBody();
+		return body;
+	}
+
+	// Directly equips a RigidBody3D drawn from the satchel into the player's hand
+	public void GrabBodyDirect(RigidBody3D body)
+	{
+		if (body == null || !IsInstanceValid(body) || body == this)
+			return;
+
+		if (_heldBody != null)
+			ReleaseGrabbedBody();
+
+		_heldBody = body;
+		_heldStuckTimer = 0.0f;
+		AddCollisionExceptionWith(_heldBody);
+
+		if (body is Flashlight)
+		{
+			_heldDistance = 0.58f;
+			_grabTarget.Position = new Vector3(0.18f, -0.16f, -_heldDistance);
+		}
+		else
+		{
+			_heldDistance = 0.95f;
+			_grabTarget.Position = new Vector3(0.0f, -0.06f, -_heldDistance);
+		}
 	}
 
 	private void TryGrabBody()
@@ -1030,7 +1089,12 @@ public partial class Player3d : RigidBody3D
 	private void UpdateHeldFlashlight(float dt)
 	{
 		Vector3 camPos = _camera.GlobalPosition;
-		Vector3 safeTarget = GetSafeHoldPosition(camPos, _grabTarget.GlobalPosition, 0.18f);
+		// When rummaging in the satchel, hold the flashlight slightly off to the right and angle it
+		// inward so its beam illuminates the open bag's contents.
+		Vector3 idealHoldWorld = IsSatchelOpen
+			? _camera.ToGlobal(new Vector3(0.32f, 0.06f, -0.42f))
+			: _grabTarget.GlobalPosition;
+		Vector3 safeTarget = GetSafeHoldPosition(camPos, idealHoldWorld, 0.18f);
 		float distToTarget = _heldBody.GlobalPosition.DistanceTo(safeTarget);
 		bool blockedByWall = IsLineBlocked(camPos, _heldBody.GlobalPosition);
 
@@ -1068,8 +1132,13 @@ public partial class Player3d : RigidBody3D
 
 		_heldBody.ApplyCentralForce(force);
 
-		// Shortest-arc quaternion steering so the beam tracks the camera smoothly without snapping
-		Quaternion targetRot = _camera.GlobalTransform.Basis.GetRotationQuaternion();
+		// Shortest-arc quaternion steering so the beam tracks the camera (or tilts into the open satchel)
+		Basis aimBasis = _camera.GlobalTransform.Basis;
+		if (IsSatchelOpen)
+		{
+			aimBasis = aimBasis * Basis.FromEuler(new Vector3(Mathf.DegToRad(-28.0f), Mathf.DegToRad(34.0f), 0.0f));
+		}
+		Quaternion targetRot = aimBasis.GetRotationQuaternion();
 		Quaternion currentRot = _heldBody.GlobalTransform.Basis.GetRotationQuaternion();
 		Quaternion deltaRot = targetRot * currentRot.Inverse();
 		if (deltaRot.W < 0.0f)
