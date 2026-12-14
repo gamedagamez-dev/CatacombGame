@@ -26,8 +26,11 @@ size = Vector3(0.46, 0.13, 0.025)
 [sub_resource type="BoxMesh" id="BoxMesh_sidewall"]
 size = Vector3(0.025, 0.16, 0.24)
 
-[sub_resource type="BoxMesh" id="BoxMesh_divider"]
-size = Vector3(0.014, 0.10, 0.19)
+[sub_resource type="BoxMesh" id="BoxMesh_divider_short"]
+size = Vector3(0.014, 0.10, 0.095)
+
+[sub_resource type="BoxMesh" id="BoxMesh_divider_mid"]
+size = Vector3(0.42, 0.10, 0.014)
 
 [sub_resource type="BoxMesh" id="BoxMesh_flap"]
 size = Vector3(0.46, 0.02, 0.25)
@@ -36,10 +39,16 @@ size = Vector3(0.46, 0.02, 0.25)
 size = Vector3(0.035, 0.024, 0.255)
 
 [sub_resource type="BoxMesh" id="BoxMesh_pad"]
-size = Vector3(0.12, 0.008, 0.095)
+size = Vector3(0.115, 0.008, 0.082)
+
+[sub_resource type="BoxMesh" id="BoxMesh_pad_wide"]
+size = Vector3(0.175, 0.008, 0.082)
 
 [sub_resource type="BoxShape3D" id="BoxShape3D_slot"]
-size = Vector3(0.13, 0.14, 0.105)
+size = Vector3(0.125, 0.14, 0.09)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_slot_wide"]
+size = Vector3(0.185, 0.14, 0.09)
 
 [node name="PlayerSatchel" type="Node3D"]
 script = ExtResource("1_satchel")
@@ -71,15 +80,25 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.22, -0.01, 0)
 material_override = SubResource("StandardMaterial3D_canvas")
 mesh = SubResource("BoxMesh_sidewall")
 
-[node name="DividerLeft" type="MeshInstance3D" parent="BagVisual"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.072, -0.02, 0)
+[node name="DividerCenterRow" type="MeshInstance3D" parent="BagVisual"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.02, 0.002)
 material_override = SubResource("StandardMaterial3D_lining")
-mesh = SubResource("BoxMesh_divider")
+mesh = SubResource("BoxMesh_divider_mid")
 
-[node name="DividerRight" type="MeshInstance3D" parent="BagVisual"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.072, -0.02, 0)
+[node name="DividerBackLeft" type="MeshInstance3D" parent="BagVisual"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.072, -0.02, -0.052)
 material_override = SubResource("StandardMaterial3D_lining")
-mesh = SubResource("BoxMesh_divider")
+mesh = SubResource("BoxMesh_divider_short")
+
+[node name="DividerBackRight" type="MeshInstance3D" parent="BagVisual"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.072, -0.02, -0.052)
+material_override = SubResource("StandardMaterial3D_lining")
+mesh = SubResource("BoxMesh_divider_short")
+
+[node name="DividerFrontMid" type="MeshInstance3D" parent="BagVisual"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.025, 0.055)
+material_override = SubResource("StandardMaterial3D_lining")
+mesh = SubResource("BoxMesh_divider_short")
 
 [node name="FlapPivot" type="Node3D" parent="BagVisual"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.09, -0.115)
@@ -102,7 +121,7 @@ mesh = SubResource("BoxMesh_strap")
 [node name="Slots" type="Node3D" parent="."]
 
 [node name="Slot1" type="Area3D" parent="Slots"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.145, -0.01, -0.045)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.144, -0.01, -0.052)
 collision_layer = 8
 collision_mask = 0
 
@@ -117,7 +136,7 @@ mesh = SubResource("BoxMesh_pad")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.01, 0)
 
 [node name="Slot2" type="Area3D" parent="Slots"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.01, -0.045)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.01, -0.052)
 collision_layer = 8
 collision_mask = 0
 
@@ -132,7 +151,7 @@ mesh = SubResource("BoxMesh_pad")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.01, 0)
 
 [node name="Slot3" type="Area3D" parent="Slots"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.145, -0.01, -0.045)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.144, -0.01, -0.052)
 collision_layer = 8
 collision_mask = 0
 
@@ -147,31 +166,31 @@ mesh = SubResource("BoxMesh_pad")
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.01, 0)
 
 [node name="Slot4" type="Area3D" parent="Slots"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.075, -0.015, 0.055)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.106, -0.015, 0.055)
 collision_layer = 8
 collision_mask = 0
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="Slots/Slot4"]
-shape = SubResource("BoxShape3D_slot")
+shape = SubResource("BoxShape3D_slot_wide")
 
 [node name="Pad" type="MeshInstance3D" parent="Slots/Slot4"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.045, 0)
-mesh = SubResource("BoxMesh_pad")
+mesh = SubResource("BoxMesh_pad_wide")
 
 [node name="Anchor" type="Marker3D" parent="Slots/Slot4"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.01, 0)
 
 [node name="Slot5" type="Area3D" parent="Slots"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.075, -0.015, 0.055)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.106, -0.015, 0.055)
 collision_layer = 8
 collision_mask = 0
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="Slots/Slot5"]
-shape = SubResource("BoxShape3D_slot")
+shape = SubResource("BoxShape3D_slot_wide")
 
 [node name="Pad" type="MeshInstance3D" parent="Slots/Slot5"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.045, 0)
-mesh = SubResource("BoxMesh_pad")
+mesh = SubResource("BoxMesh_pad_wide")
 
 [node name="Anchor" type="Marker3D" parent="Slots/Slot5"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.01, 0)
