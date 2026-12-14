@@ -20,6 +20,16 @@ public partial class NoiseInvestigator : CharacterBody3D
 		Returning
 	}
 
+	// Current background routine affecting baseline alertness (e.g. patrolling vs. scavenging)
+	public enum NpcActivity
+	{
+		Idle,
+		Patrolling,
+		SearchingForSupplies,
+		Resting,
+		Hunting
+	}
+
 	private sealed class LightMemory
 	{
 		public Vector3 LastPos;
@@ -27,6 +37,26 @@ public partial class NoiseInvestigator : CharacterBody3D
 		public float IgnoredUntil;
 		public float AttentionStartTime = -1.0f;
 	}
+
+	[ExportGroup("Awareness & Needs")]
+	[Export(PropertyHint.Range, "0.4,2.0,0.05")] public float BaseAwareness = 1.0f; // Per-NPC trait (e.g. Cop ~1.4, Cataphile ~0.75)
+	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float Hunger = 0.0f;        // 0 = fed, 1 = starving (lowers awareness)
+	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float Thirst = 0.0f;        // 0 = hydrated, 1 = dehydrated (lowers awareness)
+	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float Fatigue = 0.25f;      // 0 = well-rested bonus, 1 = exhausted penalty
+	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float Injury = 0.0f;        // 0 = unharmed, 1 = hurt (adrenaline raises awareness)
+	[Export] public float MinAwareness = 0.35f;
+	[Export] public float MaxAwareness = 1.85f;
+
+	[ExportGroup("Alertness")]
+	[Export] public NpcActivity CurrentActivity = NpcActivity.Idle;
+	[Export] public float MinAlertness = 0.50f;
+	[Export] public float MaxAlertness = 1.65f;
+	[Export] public float AlertnessDecayRate = 0.025f;      // Drift rate back toward activity baseline
+	[Export] public float AlertnessHoldDuration = 12.0f;    // Seconds alertness stays elevated after a disturbance
+	[Export] public float AlertnessGainOnSound = 0.22f;
+	[Export] public float AlertnessGainOnLight = 0.26f;
+	[Export] public float AlertnessGainOnSightGlimpse = 0.20f;
+	[Export] public float AlertnessGainOnSearchComplete = 0.10f;
 
 	[ExportGroup("Hearing & Reaction")]
 	[Export] public float HearingThreshold = 0.10f;       // Minimum perceived loudness needed to grab attention
@@ -82,6 +112,9 @@ public partial class NoiseInvestigator : CharacterBody3D
 	public NpcState CurrentState { get; private set; } = NpcState.Idle;
 	public bool HasLineOfSightToPlayer { get; private set; }
 	public float DetectionLevel => _detectionLevel;
+	public float Awareness => ComputeEffectiveAwareness();
+	public float Alertness => _alertness;
+	public float CombinedSenseMultiplier => Mathf.Clamp(Awareness * _alertness, 0.35f, 2.5f);
 
 	private static readonly Color SearchLightIdleColor = new(0.98f, 0.78f, 0.48f);
 	private static readonly Color SearchLightAlertColor = new(1.0f, 0.36f, 0.22f);
@@ -121,11 +154,35 @@ public partial class NoiseInvestigator : CharacterBody3D
 	private Vector3 _lastProgressPos;
 	private Vector3 _activePathGoal;
 	private float _detectionLevel;
+	private float _alertness = 1.0f;
+	private float _alertnessHoldTimer;
 
 	public void Initialize(CatacombGenerator generator, Vector3 homePosition)
 	{
 		_generator = generator;
 		_homePosition = homePosition;
+	}
+
+	public void SetNeeds(float hunger, float thirst, float fatigue, float injury)
+	{
+		Hunger = Mathf.Clamp(hunger, 0.0f, 1.0f);
+		Thirst = Mathf.Clamp(thirst, 0.0f, 1.0f);
+		Fatigue = Mathf.Clamp(fatigue, 0.0f, 1.0f);
+		Injury = Mathf.Clamp(injury, 0.0f, 1.0f);
+	}
+
+	public void SetActivity(NpcActivity activity)
+	{
+		CurrentActivity = activity;
+	}
+
+	public void AddAlertness(float delta, bool resetHold = true)
+	{
+		_alertness = Mathf.Clamp(_alertness + delta, MinAlertness, MaxAlertness);
+		if (resetHold && delta > 0.0f)
+		{
+			_alertnessHoldTimer = Mathf.Max(_alertnessHoldTimer, AlertnessHoldDuration);
+		}
 	}
 
 	public override void _Ready()
@@ -135,6 +192,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 		_homePosition = _homePosition == Vector3.Zero ? GlobalPosition : _homePosition;
 		_activeMoveSpeed = WalkSpeed;
 		_lastProgressPos = GlobalPosition;
+		_alertness = Mathf.Clamp(GetActivityBaseAlertness(), MinAlertness, MaxAlertness);
 
 		if (FootstepSound == null && ResourceLoader.Exists("res://Assets/SoundAssets/Footstep.ogg"))
 		{
@@ -165,7 +223,9 @@ public partial class NoiseInvestigator : CharacterBody3D
 		Vector3 earPos = GlobalPosition + Vector3.Up * 1.45f;
 		AcousticPerception perception = AcousticSystem.Instance.EvaluatePerception(soundEvent, earPos, GetRid());
 
-		if (perception.PerceivedLoudness < HearingThreshold)
+		float senseMult = CombinedSenseMultiplier;
+		float effectiveThreshold = HearingThreshold / Mathf.Clamp(Mathf.Pow(senseMult, 0.65f), 0.50f, 1.85f);
+		if (perception.PerceivedLoudness < effectiveThreshold)
 			return;
 
 		// If we're already heading to a sound, only switch targets if the cooldown is up or this one is louder
@@ -173,14 +233,18 @@ public partial class NoiseInvestigator : CharacterBody3D
 		if (alreadyChasing && _retargetTimer > 0.0f && perception.PerceivedLoudness <= _currentTargetLoudness * 1.1f)
 			return;
 
+		float effectiveUrgentThreshold = UrgentLoudnessThreshold / Mathf.Clamp(Mathf.Pow(senseMult, 0.35f), 0.70f, 1.40f);
+		float effectiveRetargetCooldown = RetargetCooldown / Mathf.Clamp(senseMult, 0.55f, 1.85f);
+		AddAlertness(AlertnessGainOnSound * Mathf.Clamp(perception.PerceivedLoudness * 1.5f, 0.5f, 1.5f));
+
 		if (DebugPrintSenses)
 		{
-			GD.Print($"[NoiseInvestigator] Heard {soundEvent.SoundType} (perceived={perception.PerceivedLoudness:F2}, walls={perception.WallCount}, bounces={perception.BounceCount})");
+			GD.Print($"[NoiseInvestigator] Heard {soundEvent.SoundType} (perceived={perception.PerceivedLoudness:F2}, thresh={effectiveThreshold:F2}, aware={Awareness:F2}, alert={_alertness:F2})");
 		}
 
 		_currentTargetLoudness = perception.PerceivedLoudness;
-		_retargetTimer = RetargetCooldown;
-		_activeMoveSpeed = perception.PerceivedLoudness >= UrgentLoudnessThreshold ? AlertSpeed : WalkSpeed;
+		_retargetTimer = effectiveRetargetCooldown;
+		_activeMoveSpeed = perception.PerceivedLoudness >= effectiveUrgentThreshold ? AlertSpeed : WalkSpeed;
 
 		StartInvestigating(soundEvent.Position, _activeMoveSpeed);
 	}
@@ -200,6 +264,8 @@ public partial class NoiseInvestigator : CharacterBody3D
 		if (_postLosPriorityTimer > 0.0f)
 			_postLosPriorityTimer = Mathf.Max(0.0f, _postLosPriorityTimer - dt);
 
+		UpdateAlertness(dt);
+
 		// Periodically run vision and external-light checks rather than raycasting every physics tick
 		_senseTimer -= dt;
 		if (_senseTimer <= 0.0f)
@@ -214,12 +280,14 @@ public partial class NoiseInvestigator : CharacterBody3D
 		else
 			vel.Y = 0.0f;
 
+		float sweepScale = Mathf.Clamp(Mathf.Sqrt(CombinedSenseMultiplier), 0.75f, 1.35f);
+
 		switch (CurrentState)
 		{
 			case NpcState.Idle:
 				vel.X = Mathf.Lerp(vel.X, 0.0f, 8.0f * dt);
 				vel.Z = Mathf.Lerp(vel.Z, 0.0f, 8.0f * dt);
-				SweepHead(dt, speed: 0.7f, maxAngleDeg: 34.0f);
+				SweepHead(dt, speed: 0.7f * sweepScale, maxAngleDeg: Mathf.Clamp(34.0f * sweepScale, 24.0f, 54.0f));
 				break;
 
 			case NpcState.Chasing:
@@ -235,16 +303,16 @@ public partial class NoiseInvestigator : CharacterBody3D
 				FollowPath(dt, ref vel, onArrived: () =>
 				{
 					CurrentState = NpcState.InvestigatingLook;
-					_lookTimer = SearchSpotPauseDuration;
+					_lookTimer = GetEffectiveSearchPauseDuration();
 				});
 				// Gently sweep head while patrolling nearby corridors so it checks alcoves
-				SweepHead(dt, speed: 1.15f, maxAngleDeg: 28.0f);
+				SweepHead(dt, speed: 1.15f * sweepScale, maxAngleDeg: Mathf.Clamp(28.0f * sweepScale, 20.0f, 44.0f));
 				break;
 
 			case NpcState.InvestigatingLook:
 				vel.X = Mathf.Lerp(vel.X, 0.0f, 8.0f * dt);
 				vel.Z = Mathf.Lerp(vel.Z, 0.0f, 8.0f * dt);
-				SweepHead(dt, speed: 1.55f, maxAngleDeg: 52.0f);
+				SweepHead(dt, speed: 1.55f * sweepScale, maxAngleDeg: Mathf.Clamp(52.0f * sweepScale, 36.0f, 70.0f));
 
 				_lookTimer -= dt;
 				if (_lookTimer <= 0.0f)
@@ -298,13 +366,14 @@ public partial class NoiseInvestigator : CharacterBody3D
 			_lightScanTimer = 1.5f;
 		}
 
-		// 1. Stealth-weighted vision check: darkness, body exposure, stance, and movement speed
+		// 1. Stealth-weighted vision check: darkness, body exposure, stance, movement, awareness, and alertness
+		float senseMult = CombinedSenseMultiplier;
 		float visibilityScore = EvaluatePlayerVisibility(out float exposure, out float illumination);
 		if (visibilityScore > 0.0f && _player != null)
 		{
 			UpdateLastKnownPlayerDirection(_player.GlobalPosition);
 			_lastKnownPlayerPos = _player.GlobalPosition;
-			_detectionLevel = Mathf.Min(1.0f, _detectionLevel + visibilityScore * DetectionGainRate * SenseCheckInterval);
+			_detectionLevel = Mathf.Min(1.0f, _detectionLevel + visibilityScore * DetectionGainRate * senseMult * SenseCheckInterval);
 
 			bool sustainChase = CurrentState == NpcState.Chasing && visibilityScore >= 0.12f;
 			if (_detectionLevel >= 1.0f || sustainChase)
@@ -314,10 +383,12 @@ public partial class NoiseInvestigator : CharacterBody3D
 				_losMemoryTimer = LosMemorySeconds;
 				_isPostLosSearch = false;
 				_postLosPriorityTimer = 0.0f;
+				_alertness = MaxAlertness;
+				_alertnessHoldTimer = AlertnessHoldDuration;
 
 				if (CurrentState != NpcState.Chasing && DebugPrintSenses)
 				{
-					GD.Print($"[NoiseInvestigator] Spotted player (exposure={exposure:F2}, light={illumination:F2}, vis={visibilityScore:F2}).");
+					GD.Print($"[NoiseInvestigator] Spotted player (exposure={exposure:F2}, light={illumination:F2}, vis={visibilityScore:F2}, aware={Awareness:F2}, alert={_alertness:F2}).");
 				}
 
 				_searchPoints.Clear();
@@ -332,18 +403,20 @@ public partial class NoiseInvestigator : CharacterBody3D
 			// Partial glimpse in the dark: investigate the movement/shadow cautiously before committing to a chase
 			if (_detectionLevel >= SuspicionInvestigateThreshold && CurrentState != NpcState.Chasing && _retargetTimer <= 0.0f && !IsInPostLosPriorityWindow())
 			{
+				AddAlertness(AlertnessGainOnSightGlimpse);
 				if (DebugPrintSenses)
 				{
-					GD.Print($"[NoiseInvestigator] Suspicious glimpse of player (detect={_detectionLevel:F2}, exposure={exposure:F2}, light={illumination:F2}).");
+					GD.Print($"[NoiseInvestigator] Suspicious glimpse of player (detect={_detectionLevel:F2}, exposure={exposure:F2}, light={illumination:F2}, aware={Awareness:F2}, alert={_alertness:F2}).");
 				}
-				_retargetTimer = RetargetCooldown;
+				_retargetTimer = RetargetCooldown / Mathf.Clamp(senseMult, 0.55f, 1.85f);
 				StartInvestigating(_lastKnownPlayerPos, WalkSpeed);
 			}
 		}
 		else
 		{
 			HasLineOfSightToPlayer = false;
-			_detectionLevel = Mathf.Max(0.0f, _detectionLevel - DetectionDecayRate * SenseCheckInterval);
+			float effectiveDecay = DetectionDecayRate / Mathf.Sqrt(senseMult);
+			_detectionLevel = Mathf.Max(0.0f, _detectionLevel - effectiveDecay * SenseCheckInterval);
 		}
 
 		// If we were chasing and lost sight of the player, prioritize searching in the direction they were heading
@@ -438,15 +511,19 @@ public partial class NoiseInvestigator : CharacterBody3D
 		if (_player == null || !IsInstanceValid(_player) || _player.IsNoclip)
 			return 0.0f;
 
+		float rangeScale = Mathf.Clamp(Mathf.Pow(CombinedSenseMultiplier, 0.30f), 0.72f, 1.30f);
+		float maxVisionRange = VisionRange * rangeScale;
+		float scaledDarkRange = DarkVisionRange * rangeScale;
+
 		Vector3 eyePos = GetEyePosition();
 		Vector3 eyeForward = GetEyeForward();
 		float dist = eyePos.DistanceTo(_player.GlobalPosition);
-		if (dist > VisionRange)
+		if (dist > maxVisionRange)
 			return 0.0f;
 
 		// Illumination governs how far into the darkness the NPC can actually make out a silhouette
 		illumination = ComputePlayerIllumination(_player.GlobalPosition + Vector3.Up * 0.25f);
-		float effectiveRange = Mathf.Lerp(DarkVisionRange, VisionRange, illumination);
+		float effectiveRange = Mathf.Lerp(scaledDarkRange, maxVisionRange, illumination);
 		if (dist > effectiveRange)
 			return 0.0f;
 
@@ -649,7 +726,9 @@ public partial class NoiseInvestigator : CharacterBody3D
 			if (_elapsedTime < mem.IgnoredUntil)
 				continue;
 
-			if (mem.AttentionStartTime >= 0.0f && (_elapsedTime - mem.AttentionStartTime) >= LightInterestDuration)
+			float senseMult = CombinedSenseMultiplier;
+			float effectiveInterestDuration = LightInterestDuration * Mathf.Clamp(senseMult, 0.65f, 1.35f);
+			if (mem.AttentionStartTime >= 0.0f && (_elapsedTime - mem.AttentionStartTime) >= effectiveInterestDuration)
 			{
 				MarkLightIgnored(lightId);
 				continue;
@@ -658,6 +737,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 			// Ignore the light's own parent physics body (e.g. Flashlight RigidBody3D) so it doesn't self-occlude rays
 			CollisionObject3D lightOwnerBody = light.GetParent() as CollisionObject3D;
 			float distToSource = eyePos.DistanceTo(lightPos);
+			float effectiveLightDetectRange = LightDetectionRange * Mathf.Clamp(Mathf.Pow(senseMult, 0.30f), 0.72f, 1.30f);
 
 			// Case A: A SpotLight3D (like the player's flashlight) is shining directly onto the NPC,
 			// which the NPC notices even if the beam hits it from behind or the side.
@@ -679,8 +759,8 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 			// Case B: The NPC directly sees the glowing light source inside its vision cone
 			float effectiveRange = GetEffectiveLightRange(light);
-			if (distToSource <= Mathf.Min(LightDetectionRange, effectiveRange) &&
-				CanSeePoint(eyePos, eyeForward, lightPos, LightDetectionRange, VisionHalfAngleDeg + 8.0f, allowClosePeripheral: true, extraExclude: lightOwnerBody))
+			if (distToSource <= Mathf.Min(effectiveLightDetectRange, effectiveRange) &&
+				CanSeePoint(eyePos, eyeForward, lightPos, effectiveLightDetectRange, VisionHalfAngleDeg + 8.0f, allowClosePeripheral: true, extraExclude: lightOwnerBody))
 			{
 				float score = 1.5f / Mathf.Max(1.0f, distToSource * 0.25f);
 				if (score > bestScore)
@@ -697,8 +777,8 @@ public partial class NoiseInvestigator : CharacterBody3D
 			if (light is SpotLight3D spotBeam && TryGetSpotBeamHit(spotBeam, lightOwnerBody, out Vector3 beamSplashPos))
 			{
 				float distToSplash = eyePos.DistanceTo(beamSplashPos);
-				if (distToSplash <= LightDetectionRange &&
-					CanSeePoint(eyePos, eyeForward, beamSplashPos, LightDetectionRange, VisionHalfAngleDeg + 6.0f, allowClosePeripheral: false))
+				if (distToSplash <= effectiveLightDetectRange &&
+					CanSeePoint(eyePos, eyeForward, beamSplashPos, effectiveLightDetectRange, VisionHalfAngleDeg + 6.0f, allowClosePeripheral: false))
 				{
 					float score = 1.0f / Mathf.Max(1.0f, distToSplash * 0.25f);
 					if (score > bestScore)
@@ -730,9 +810,11 @@ public partial class NoiseInvestigator : CharacterBody3D
 			return;
 		}
 
+		AddAlertness(AlertnessGainOnLight);
+
 		if (DebugPrintSenses)
 		{
-			GD.Print($"[NoiseInvestigator] Noticed external light at {bestInvestigatePos}.");
+			GD.Print($"[NoiseInvestigator] Noticed external light at {bestInvestigatePos} (aware={Awareness:F2}, alert={_alertness:F2}).");
 		}
 
 		if (_lightMemories.TryGetValue(bestLightId, out LightMemory activeMem) && activeMem.AttentionStartTime < 0.0f)
@@ -740,7 +822,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 			activeMem.AttentionStartTime = _elapsedTime;
 		}
 
-		_retargetTimer = RetargetCooldown;
+		_retargetTimer = RetargetCooldown / Mathf.Clamp(CombinedSenseMultiplier, 0.55f, 1.85f);
 		StartInvestigating(bestInvestigatePos, AlertSpeed, bestLightId);
 	}
 
@@ -992,8 +1074,71 @@ public partial class NoiseInvestigator : CharacterBody3D
 		CurrentState = NpcState.InvestigatingMove;
 	}
 
+	// Awareness combines an NPC's innate training/baseline with its current physical needs:
+	// hunger, thirst, and fatigue dull perception, whereas being well-rested or hurt sharpens it.
+	private float ComputeEffectiveAwareness()
+	{
+		float hungerPenalty = Mathf.Clamp(Hunger, 0.0f, 1.0f) * 0.22f;
+		float thirstPenalty = Mathf.Clamp(Thirst, 0.0f, 1.0f) * 0.22f;
+
+		float clampedFatigue = Mathf.Clamp(Fatigue, 0.0f, 1.0f);
+		float restModifier = clampedFatigue <= 0.25f
+			? Mathf.Lerp(0.15f, 0.0f, clampedFatigue / 0.25f)
+			: -Mathf.Lerp(0.0f, 0.28f, (clampedFatigue - 0.25f) / 0.75f);
+
+		float injuryBonus = Mathf.Clamp(Injury, 0.0f, 1.0f) * 0.25f;
+		float needsMultiplier = Mathf.Clamp(1.0f - hungerPenalty - thirstPenalty + restModifier + injuryBonus, 0.45f, 1.45f);
+		return Mathf.Clamp(BaseAwareness * needsMultiplier, MinAwareness, MaxAwareness);
+	}
+
+	private float GetActivityBaseAlertness()
+	{
+		return CurrentActivity switch
+		{
+			NpcActivity.Resting => 0.60f,
+			NpcActivity.SearchingForSupplies => 0.78f,
+			NpcActivity.Patrolling => 1.12f,
+			NpcActivity.Hunting => 1.38f,
+			_ => 0.95f
+		};
+	}
+
+	private void UpdateAlertness(float dt)
+	{
+		if (CurrentState == NpcState.Chasing)
+		{
+			_alertness = Mathf.MoveToward(_alertness, MaxAlertness, 0.60f * dt);
+			_alertnessHoldTimer = AlertnessHoldDuration;
+			return;
+		}
+
+		// Keep alertness from decaying while actively investigating or sweeping corridors
+		if (CurrentState == NpcState.InvestigatingMove || CurrentState == NpcState.SearchingMove || CurrentState == NpcState.InvestigatingLook)
+		{
+			_alertnessHoldTimer = Mathf.Max(_alertnessHoldTimer, 2.5f);
+			return;
+		}
+
+		float baseline = Mathf.Clamp(GetActivityBaseAlertness(), MinAlertness, MaxAlertness);
+		if (_alertness > baseline && _alertnessHoldTimer > 0.0f)
+		{
+			_alertnessHoldTimer = Mathf.Max(0.0f, _alertnessHoldTimer - dt);
+			return;
+		}
+
+		float rate = _alertness < baseline ? AlertnessDecayRate * 2.0f : AlertnessDecayRate;
+		_alertness = Mathf.MoveToward(_alertness, baseline, rate * dt);
+	}
+
+	private float GetEffectiveSearchPauseDuration()
+	{
+		float thoroughness = CombinedSenseMultiplier;
+		float scale = Mathf.Clamp(Mathf.Lerp(0.75f, 1.35f, (thoroughness - 0.5f) / 1.5f), 0.70f, 1.40f);
+		return SearchSpotPauseDuration * scale;
+	}
+
 	// Called once the NPC reaches a disturbance: marks any stationary light as checked so it won't
-	// obsess over a dropped flashlight, then queues 2-3 nearby corridor spots to sweep before leaving.
+	// obsess over a dropped flashlight, then queues nearby corridor spots scaled by awareness/alertness.
 	// After losing LOS on the player, biases those spots forward in the player's last travel direction.
 	private void BeginLocalAreaSearch()
 	{
@@ -1002,21 +1147,29 @@ public partial class NoiseInvestigator : CharacterBody3D
 			MarkLightIgnored(_investigatingLightId);
 		}
 
+		AddAlertness(AlertnessGainOnSearchComplete);
+
+		float thoroughness = CombinedSenseMultiplier;
 		_searchPoints.Clear();
 		if (_generator != null && SearchSpotCount > 0)
 		{
+			int effectiveSpots = Mathf.Clamp(Mathf.RoundToInt(SearchSpotCount * thoroughness), 1, SearchSpotCount + 3);
+			int effectiveSteps = thoroughness >= 1.25f
+				? SearchRadiusSteps + 1
+				: (thoroughness <= 0.65f ? Mathf.Max(1, SearchRadiusSteps - 1) : SearchRadiusSteps);
 			Vector3 preferredDir = _isPostLosSearch ? _lastKnownPlayerMoveDir : Vector3.Zero;
-			List<Vector3> nearby = _generator.GetNearbySearchPoints(_currentInvestigatePos, SearchSpotCount, SearchRadiusSteps, preferredDir);
+			List<Vector3> nearby = _generator.GetNearbySearchPoints(_currentInvestigatePos, effectiveSpots, effectiveSteps, preferredDir);
 			for (int i = 0; i < nearby.Count; i++)
 			{
 				_searchPoints.Enqueue(nearby[i]);
 			}
 		}
 
+		float spotPause = GetEffectiveSearchPauseDuration();
 		CurrentState = NpcState.InvestigatingLook;
 		_lookTimer = _searchPoints.Count > 0
-			? (_isPostLosSearch ? SearchSpotPauseDuration * 0.55f : SearchSpotPauseDuration)
-			: InvestigateLookDuration;
+			? (_isPostLosSearch ? spotPause * 0.55f : spotPause)
+			: InvestigateLookDuration * Mathf.Clamp(thoroughness, 0.70f, 1.40f);
 		_currentTargetLoudness = 0.0f;
 	}
 
@@ -1321,7 +1474,8 @@ public partial class NoiseInvestigator : CharacterBody3D
 		if (_searchLight == null)
 			return;
 
-		float alertT = CurrentState == NpcState.Chasing ? 1.0f : Mathf.Clamp(_detectionLevel, 0.0f, 0.85f);
+		float alertnessTint = Mathf.Clamp((_alertness - 1.0f) * 0.45f, 0.0f, 0.35f);
+		float alertT = CurrentState == NpcState.Chasing ? 1.0f : Mathf.Clamp(Mathf.Max(_detectionLevel, alertnessTint), 0.0f, 0.85f);
 		Color targetColor = SearchLightIdleColor.Lerp(SearchLightAlertColor, alertT);
 		_searchLight.LightColor = _searchLight.LightColor.Lerp(targetColor, 6.0f * dt);
 
