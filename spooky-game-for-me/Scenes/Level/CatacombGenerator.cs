@@ -468,6 +468,7 @@ public partial class CatacombGenerator : Node3D
 		Node3D instance = BigLandmarkRoomPiece.Instantiate<Node3D>();
 		// Compensates for the Blockbench export pivot offset inside CatacombBigLandmarkRoom.glb
 		instance.Position = new Vector3(1.5625f, 0.0f, 1.5625f);
+		EnableDoubleSidedShadows(instance);
 		pivot.AddChild(instance);
 		_tilesRoot.AddChild(pivot);
 	}
@@ -559,6 +560,7 @@ public partial class CatacombGenerator : Node3D
 		instance.Name = $"Tile_{gridPos.X}_{gridPos.Y}";
 		instance.Position = worldPos;
 		instance.Rotation = new Vector3(0.0f, rotSteps * Mathf.Pi * 0.5f, 0.0f);
+		EnableDoubleSidedShadows(instance);
 		_tilesRoot.AddChild(instance);
 
 		if (capDirection != DirMask.None)
@@ -579,7 +581,8 @@ public partial class CatacombGenerator : Node3D
 		var meshInstance = new MeshInstance3D
 		{
 			Mesh = new BoxMesh { Size = new Vector3(1.25f, 2.0f, 0.16f) },
-			MaterialOverride = _plugMaterial
+			MaterialOverride = _plugMaterial,
+			CastShadow = GeometryInstance3D.ShadowCastingSetting.DoubleSided
 		};
 		var collider = new CollisionShape3D
 		{
@@ -914,6 +917,22 @@ public partial class CatacombGenerator : Node3D
 		FlashlightScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/flashlight.tscn");
 		TinCanScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/tin_can.tscn");
 		LandmarkNpcScene ??= GD.Load<PackedScene>("res://Scenes/Entity/NPC/noise_investigator.tscn");
+	}
+
+	// Modular GLB corridors are hollow single-sided shells, so force double-sided shadow casting
+	// on every wall mesh to stop NPC and player spotlights from bleeding through adjacent walls.
+	private static void EnableDoubleSidedShadows(Node root)
+	{
+		if (root is GeometryInstance3D geom)
+		{
+			geom.CastShadow = GeometryInstance3D.ShadowCastingSetting.DoubleSided;
+		}
+
+		int childCount = root.GetChildCount();
+		for (int i = 0; i < childCount; i++)
+		{
+			EnableDoubleSidedShadows(root.GetChild(i));
+		}
 	}
 
 	private static bool IsInBounds(Vector2I p, int width, int height)
