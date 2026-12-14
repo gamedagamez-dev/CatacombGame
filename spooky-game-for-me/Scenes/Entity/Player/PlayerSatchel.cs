@@ -24,9 +24,9 @@ public partial class PlayerSatchel : Node3D
 
 	[ExportGroup("Satchel Animation")]
 	[Export] public Vector3 ClosedLocalPos = new(0.0f, -0.78f, -0.34f);
-	[Export] public Vector3 OpenLocalPos = new(0.0f, -0.22f, -0.56f);
-	[Export] public Vector3 ClosedLocalRotDeg = new(35.0f, 0.0f, 0.0f);
-	[Export] public Vector3 OpenLocalRotDeg = new(-36.0f, 0.0f, 0.0f);
+	[Export] public Vector3 OpenLocalPos = new(0.0f, -0.20f, -0.56f);
+	[Export] public Vector3 ClosedLocalRotDeg = new(12.0f, 0.0f, 0.0f);
+	[Export] public Vector3 OpenLocalRotDeg = new(46.0f, 0.0f, 0.0f);
 	[Export] public float OpenLerpSpeed = 10.5f;
 	[Export] public float FlapOpenAngleDeg = -118.0f;
 
