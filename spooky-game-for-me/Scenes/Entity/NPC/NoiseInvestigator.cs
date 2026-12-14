@@ -14,9 +14,18 @@ public partial class NoiseInvestigator : CharacterBody3D
 	{
 		Idle,
 		InvestigatingMove,
+		SearchingMove,
 		InvestigatingLook,
 		Chasing,
 		Returning
+	}
+
+	private sealed class LightMemory
+	{
+		public Vector3 LastPos;
+		public bool WasLit;
+		public float IgnoredUntil;
+		public float AttentionStartTime = -1.0f;
 	}
 
 	[ExportGroup("Hearing & Reaction")]
@@ -26,25 +35,44 @@ public partial class NoiseInvestigator : CharacterBody3D
 	[Export] public float RetargetCooldown = 0.55f;
 	[Export] public bool DebugPrintSenses = false;
 
-	[ExportGroup("Vision & Line of Sight")]
-	[Export] public float VisionRange = 13.5f;
+	[ExportGroup("Vision & Stealth Detection")]
+	[Export] public float VisionRange = 13.5f;              // Full sight distance when player is well-lit
+	[Export] public float DarkVisionRange = 4.2f;           // Reduced sight distance when player is in pitch darkness
 	[Export] public float VisionHalfAngleDeg = 48.0f;
-	[Export] public float CloseAwarenessRange = 1.85f;    // Peripheral range so the player can't brush past its shoulder
-	[Export] public float LosMemorySeconds = 1.15f;       // Brief grace period before switching from chase to search
+	[Export] public float CloseAwarenessRange = 1.85f;      // Peripheral range so the player can't brush past its shoulder
+	[Export] public float AmbientVisibilityFloor = 0.10f;   // Baseline light level in dark catacombs
+	[Export] public float DetectionGainRate = 1.65f;        // Speed at which detection fills (1.0 = full chase)
+	[Export] public float DetectionDecayRate = 0.45f;       // Speed at which suspicion fades when hidden
+	[Export] public float SuspicionInvestigateThreshold = 0.40f;
+	[Export] public float CrouchVisibilityMultiplier = 0.62f;
+	[Export] public float ProneVisibilityMultiplier = 0.34f;
+	[Export] public float StillVisibilityMultiplier = 0.55f;
+	[Export] public float SprintVisibilityMultiplier = 1.75f;
+	[Export] public float LosMemorySeconds = 1.15f;         // Brief grace period before switching from chase to search
 	[Export] public float SenseCheckInterval = 0.12f;
 
 	[ExportGroup("Light Detection")]
 	[Export] public float LightDetectionRange = 18.0f;
 	[Export] public float MinDetectableLightEnergy = 0.15f; // Ignores tiny ambient fill lights
 	[Export] public float LightRetargetMoveThreshold = 1.15f;
+	[Export] public float LightInterestDuration = 10.0f;    // Loses interest in a stationary light after this long
+	[Export] public float LightIgnoreCooldown = 35.0f;      // Ignores a checked stationary light unless it moves or toggles
+	[Export] public float LightMoveResetDistance = 1.25f;   // Picking up or tossing a light resets interest immediately
+
+	[ExportGroup("Local Area Search")]
+	[Export] public int SearchSpotCount = 3;
+	[Export] public int SearchRadiusSteps = 2;
+	[Export] public float SearchSpotPauseDuration = 2.1f;
+	[Export] public float PostLosSearchPriorityDuration = 8.0f; // Commits to player's escape direction over sounds/lights
 
 	[ExportGroup("Movement")]
 	[Export] public float WalkSpeed = 2.05f;
 	[Export] public float AlertSpeed = 3.15f;
 	[Export] public float ChaseSpeed = 3.55f;
 	[Export] public float StopDistanceFromPlayer = 1.35f;
-	[Export] public float TurnSpeed = 5.5f;
-	[Export] public float WaypointReachRadius = 0.42f;
+	[Export] public float TurnSpeed = 6.5f;
+	[Export] public float WaypointReachRadius = 0.22f;      // Tight radius at intermediate turn waypoints so corners aren't cut
+	[Export] public float FinalWaypointReachRadius = 0.55f; // Generous radius at final sound/light spots near walls
 	[Export] public float Gravity = 18.0f;
 
 	[ExportGroup("Footstep Acoustics")]
@@ -53,6 +81,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	public NpcState CurrentState { get; private set; } = NpcState.Idle;
 	public bool HasLineOfSightToPlayer { get; private set; }
+	public float DetectionLevel => _detectionLevel;
 
 	private static readonly Color SearchLightIdleColor = new(0.98f, 0.78f, 0.48f);
 	private static readonly Color SearchLightAlertColor = new(1.0f, 0.36f, 0.22f);
@@ -66,8 +95,11 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	private readonly List<Vector3> _path = new();
 	private readonly List<Light3D> _externalLights = new();
+	private readonly Queue<Vector3> _searchPoints = new();
+	private readonly Dictionary<ulong, LightMemory> _lightMemories = new();
 	private int _pathIndex;
 	private float _activeMoveSpeed;
+	private float _elapsedTime;
 	private float _lookTimer;
 	private float _lookClock;
 	private float _retargetTimer;
@@ -76,9 +108,19 @@ public partial class NoiseInvestigator : CharacterBody3D
 	private float _losMemoryTimer;
 	private float _currentTargetLoudness;
 	private Vector3 _lastKnownPlayerPos;
+	private Vector3 _lastKnownPlayerMoveDir;
+	private bool _isPostLosSearch;
+	private float _postLosPriorityTimer;
 	private Vector3 _currentInvestigatePos;
+	private ulong _investigatingLightId;
 	private float _stepDistanceAccum;
 	private bool _isSearchLightVisibleToPlayer;
+	private float _chaseRepathTimer;
+	private float _stuckTimer;
+	private int _stuckRecoveryAttempts;
+	private Vector3 _lastProgressPos;
+	private Vector3 _activePathGoal;
+	private float _detectionLevel;
 
 	public void Initialize(CatacombGenerator generator, Vector3 homePosition)
 	{
@@ -92,6 +134,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 		_searchLight = GetNodeOrNull<SpotLight3D>("Head/SearchLight");
 		_homePosition = _homePosition == Vector3.Zero ? GlobalPosition : _homePosition;
 		_activeMoveSpeed = WalkSpeed;
+		_lastProgressPos = GlobalPosition;
 
 		if (FootstepSound == null && ResourceLoader.Exists("res://Assets/SoundAssets/Footstep.ogg"))
 		{
@@ -114,8 +157,8 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	private void OnSoundEmitted(AcousticEvent soundEvent)
 	{
-		// Don't react to our own footsteps, and don't get distracted while staring directly at the player
-		if (soundEvent.Source == this || AcousticSystem.Instance == null || CurrentState == NpcState.Chasing)
+		// Don't react to our own footsteps, active chases, or while prioritizing a post-LOS directional search
+		if (soundEvent.Source == this || AcousticSystem.Instance == null || CurrentState == NpcState.Chasing || IsInPostLosPriorityWindow())
 			return;
 
 		// Evaluate from ear height using the same wall-thickness and corridor-bounce rules
@@ -145,6 +188,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 	public override void _PhysicsProcess(double delta)
 	{
 		float dt = (float)delta;
+		_elapsedTime += dt;
 		_lookClock += dt;
 
 		if (_retargetTimer > 0.0f)
@@ -152,6 +196,9 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 		if (_losMemoryTimer > 0.0f)
 			_losMemoryTimer = Mathf.Max(0.0f, _losMemoryTimer - dt);
+
+		if (_postLosPriorityTimer > 0.0f)
+			_postLosPriorityTimer = Mathf.Max(0.0f, _postLosPriorityTimer - dt);
 
 		// Periodically run vision and external-light checks rather than raycasting every physics tick
 		_senseTimer -= dt;
@@ -180,13 +227,18 @@ public partial class NoiseInvestigator : CharacterBody3D
 				break;
 
 			case NpcState.InvestigatingMove:
+				FollowPath(dt, ref vel, onArrived: BeginLocalAreaSearch);
+				CenterHead(dt);
+				break;
+
+			case NpcState.SearchingMove:
 				FollowPath(dt, ref vel, onArrived: () =>
 				{
 					CurrentState = NpcState.InvestigatingLook;
-					_lookTimer = InvestigateLookDuration;
-					_currentTargetLoudness = 0.0f;
+					_lookTimer = SearchSpotPauseDuration;
 				});
-				CenterHead(dt);
+				// Gently sweep head while patrolling nearby corridors so it checks alcoves
+				SweepHead(dt, speed: 1.15f, maxAngleDeg: 28.0f);
 				break;
 
 			case NpcState.InvestigatingLook:
@@ -197,9 +249,21 @@ public partial class NoiseInvestigator : CharacterBody3D
 				_lookTimer -= dt;
 				if (_lookTimer <= 0.0f)
 				{
-					_activeMoveSpeed = WalkSpeed;
-					SetPathTo(_homePosition);
-					CurrentState = NpcState.Returning;
+					if (_searchPoints.Count > 0)
+					{
+						Vector3 nextSpot = _searchPoints.Dequeue();
+						_activeMoveSpeed = _isPostLosSearch ? AlertSpeed : WalkSpeed;
+						SetPathTo(nextSpot);
+						CurrentState = NpcState.SearchingMove;
+					}
+					else
+					{
+						_isPostLosSearch = false;
+						_postLosPriorityTimer = 0.0f;
+						_activeMoveSpeed = WalkSpeed;
+						SetPathTo(_homePosition);
+						CurrentState = NpcState.Returning;
+					}
 				}
 				break;
 
@@ -217,6 +281,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 		Velocity = vel;
 		MoveAndSlide();
 
+		UpdateStuckRecovery(dt);
 		UpdateFootsteps(dt);
 	}
 
@@ -225,37 +290,85 @@ public partial class NoiseInvestigator : CharacterBody3D
 		EnsurePlayerReference();
 		UpdateSearchLightVisibilityToPlayer();
 
-		// 1. Direct line-of-sight check against the player takes highest priority
-		HasLineOfSightToPlayer = CanSeePlayer();
-		if (HasLineOfSightToPlayer && _player != null)
+		// Keep the cached external light list fresh for both player-illumination and light-spotting checks
+		_lightScanTimer -= SenseCheckInterval;
+		if (_lightScanTimer <= 0.0f)
 		{
-			_lastKnownPlayerPos = _player.GlobalPosition;
-			_losMemoryTimer = LosMemorySeconds;
-
-			if (CurrentState != NpcState.Chasing && DebugPrintSenses)
-			{
-				GD.Print("[NoiseInvestigator] Spotted player in line of sight.");
-			}
-
-			CurrentState = NpcState.Chasing;
-			_activeMoveSpeed = ChaseSpeed;
-			return;
+			RefreshExternalLights();
+			_lightScanTimer = 1.5f;
 		}
 
-		// If we were chasing and lost sight of the player, switch to investigating their last seen spot
+		// 1. Stealth-weighted vision check: darkness, body exposure, stance, and movement speed
+		float visibilityScore = EvaluatePlayerVisibility(out float exposure, out float illumination);
+		if (visibilityScore > 0.0f && _player != null)
+		{
+			UpdateLastKnownPlayerDirection(_player.GlobalPosition);
+			_lastKnownPlayerPos = _player.GlobalPosition;
+			_detectionLevel = Mathf.Min(1.0f, _detectionLevel + visibilityScore * DetectionGainRate * SenseCheckInterval);
+
+			bool sustainChase = CurrentState == NpcState.Chasing && visibilityScore >= 0.12f;
+			if (_detectionLevel >= 1.0f || sustainChase)
+			{
+				_detectionLevel = 1.0f;
+				HasLineOfSightToPlayer = true;
+				_losMemoryTimer = LosMemorySeconds;
+				_isPostLosSearch = false;
+				_postLosPriorityTimer = 0.0f;
+
+				if (CurrentState != NpcState.Chasing && DebugPrintSenses)
+				{
+					GD.Print($"[NoiseInvestigator] Spotted player (exposure={exposure:F2}, light={illumination:F2}, vis={visibilityScore:F2}).");
+				}
+
+				_searchPoints.Clear();
+				_investigatingLightId = 0;
+				CurrentState = NpcState.Chasing;
+				_activeMoveSpeed = ChaseSpeed;
+				return;
+			}
+
+			HasLineOfSightToPlayer = false;
+
+			// Partial glimpse in the dark: investigate the movement/shadow cautiously before committing to a chase
+			if (_detectionLevel >= SuspicionInvestigateThreshold && CurrentState != NpcState.Chasing && _retargetTimer <= 0.0f && !IsInPostLosPriorityWindow())
+			{
+				if (DebugPrintSenses)
+				{
+					GD.Print($"[NoiseInvestigator] Suspicious glimpse of player (detect={_detectionLevel:F2}, exposure={exposure:F2}, light={illumination:F2}).");
+				}
+				_retargetTimer = RetargetCooldown;
+				StartInvestigating(_lastKnownPlayerPos, WalkSpeed);
+			}
+		}
+		else
+		{
+			HasLineOfSightToPlayer = false;
+			_detectionLevel = Mathf.Max(0.0f, _detectionLevel - DetectionDecayRate * SenseCheckInterval);
+		}
+
+		// If we were chasing and lost sight of the player, prioritize searching in the direction they were heading
 		if (CurrentState == NpcState.Chasing && _losMemoryTimer <= 0.0f)
 		{
-			if (DebugPrintSenses)
+			if (_lastKnownPlayerMoveDir.LengthSquared() < 0.01f)
 			{
-				GD.Print("[NoiseInvestigator] Lost sight of player; investigating last known position.");
+				Vector3 fallbackDir = _lastKnownPlayerPos - GlobalPosition;
+				fallbackDir.Y = 0.0f;
+				if (fallbackDir.LengthSquared() > 0.01f)
+					_lastKnownPlayerMoveDir = fallbackDir.Normalized();
 			}
 
-			StartInvestigating(_lastKnownPlayerPos, AlertSpeed);
+			if (DebugPrintSenses)
+			{
+				GD.Print($"[NoiseInvestigator] Lost sight of player; prioritizing search along dir {_lastKnownPlayerMoveDir}.");
+			}
+
+			_detectionLevel = Mathf.Min(_detectionLevel, 0.55f);
+			StartInvestigating(_lastKnownPlayerPos, AlertSpeed, lightId: 0, isPostLosPursuit: true);
 			return;
 		}
 
-		// 2. If we don't currently see the player, scan for external light sources (e.g. player flashlight)
-		if (CurrentState != NpcState.Chasing)
+		// 2. If we aren't chasing or locked onto a post-LOS directional pursuit, scan for external light sources
+		if (CurrentState != NpcState.Chasing && !IsInPostLosPriorityWindow())
 		{
 			CheckExternalLights();
 		}
@@ -271,52 +384,219 @@ public partial class NoiseInvestigator : CharacterBody3D
 		toTarget.Y = 0.0f;
 		float dist = toTarget.Length();
 
-		if (dist > 0.05f)
+		if (dist <= StopDistanceFromPlayer)
 		{
-			Vector3 dir = toTarget / dist;
-			float targetYaw = Mathf.Atan2(-dir.X, -dir.Z);
-			Rotation = new Vector3(0.0f, Mathf.LerpAngle(Rotation.Y, targetYaw, TurnSpeed * 1.4f * dt), 0.0f);
+			vel.X = Mathf.Lerp(vel.X, 0.0f, 10.0f * dt);
+			vel.Z = Mathf.Lerp(vel.Z, 0.0f, 10.0f * dt);
+			if (dist > 0.05f)
+			{
+				Vector3 faceDir = toTarget / dist;
+				float targetYaw = Mathf.Atan2(-faceDir.X, -faceDir.Z);
+				Rotation = new Vector3(0.0f, Mathf.LerpAngle(Rotation.Y, targetYaw, TurnSpeed * 1.4f * dt), 0.0f);
+			}
+			CenterHead(dt);
+			return;
+		}
 
-			if (dist > StopDistanceFromPlayer)
+		// If a corner blocks a body-width straight line (e.g. player ducked around a corner during memory grace),
+		// follow corridor waypoints instead of ramming straight into the wall.
+		if (HasClearBodyPathTo(targetPos))
+		{
+			Vector3 desiredDir = toTarget / dist;
+			Vector3 steeredDir = ComputeSteeredMoveDir(desiredDir);
+			vel.X = Mathf.Lerp(vel.X, steeredDir.X * ChaseSpeed, 10.0f * dt);
+			vel.Z = Mathf.Lerp(vel.Z, steeredDir.Z * ChaseSpeed, 10.0f * dt);
+
+			float targetYaw = Mathf.Atan2(-steeredDir.X, -steeredDir.Z);
+			Rotation = new Vector3(0.0f, Mathf.LerpAngle(Rotation.Y, targetYaw, TurnSpeed * 1.4f * dt), 0.0f);
+		}
+		else
+		{
+			_chaseRepathTimer -= dt;
+			if (_chaseRepathTimer <= 0.0f || _path.Count == 0 || _pathIndex >= _path.Count || _activePathGoal.DistanceTo(targetPos) > 1.1f)
 			{
-				vel.X = Mathf.Lerp(vel.X, dir.X * ChaseSpeed, 10.0f * dt);
-				vel.Z = Mathf.Lerp(vel.Z, dir.Z * ChaseSpeed, 10.0f * dt);
+				_chaseRepathTimer = 0.35f;
+				SetPathTo(targetPos);
 			}
-			else
-			{
-				vel.X = Mathf.Lerp(vel.X, 0.0f, 10.0f * dt);
-				vel.Z = Mathf.Lerp(vel.Z, 0.0f, 10.0f * dt);
-			}
+			_activeMoveSpeed = ChaseSpeed;
+			FollowPath(dt, ref vel, onArrived: null);
 		}
 
 		CenterHead(dt);
 	}
 
-	private bool CanSeePlayer()
+	// Computes an overall visibility score (0 = unseen, 1+ = clearly visible) combining:
+	// 1. How lit the player's position is (NPC searchlight + external lights vs. dark shadow)
+	// 2. How much of the player's body is exposed (5-point head/torso/shoulders/legs sampling)
+	// 3. Player stance (standing, crouching, prone)
+	// 4. Player movement speed (holding still vs. sneaking vs. walking vs. sprinting)
+	private float EvaluatePlayerVisibility(out float exposure, out float illumination)
 	{
-		if (_player == null || !IsInstanceValid(_player))
-			return false;
+		exposure = 0.0f;
+		illumination = AmbientVisibilityFloor;
+
+		if (_player == null || !IsInstanceValid(_player) || _player.IsNoclip)
+			return 0.0f;
 
 		Vector3 eyePos = GetEyePosition();
 		Vector3 eyeForward = GetEyeForward();
+		float dist = eyePos.DistanceTo(_player.GlobalPosition);
+		if (dist > VisionRange)
+			return 0.0f;
 
-		// Sample both the player's camera/head and torso so peeking around a corner or crouching still registers fairly
+		// Illumination governs how far into the darkness the NPC can actually make out a silhouette
+		illumination = ComputePlayerIllumination(_player.GlobalPosition + Vector3.Up * 0.25f);
+		float effectiveRange = Mathf.Lerp(DarkVisionRange, VisionRange, illumination);
+		if (dist > effectiveRange)
+			return 0.0f;
+
+		exposure = ComputePlayerExposure(eyePos, eyeForward, effectiveRange);
+		if (exposure <= 0.01f)
+			return 0.0f;
+
+		float distFactor = Mathf.Clamp(1.0f - (dist / Mathf.Max(effectiveRange, 0.5f)) * 0.72f, 0.22f, 1.0f);
+		float lightFactor = Mathf.Lerp(0.32f, 1.35f, illumination);
+		float stanceFactor = GetStanceVisibilityMultiplier();
+		float moveFactor = GetMovementVisibilityMultiplier();
+
+		float visibility = exposure * lightFactor * stanceFactor * moveFactor * distFactor;
+
+		// Up-close proximity bonus so the player can't stand inches in front of the creature in the dark
+		if (dist <= CloseAwarenessRange)
+		{
+			float closeT = 1.0f - (dist / CloseAwarenessRange);
+			visibility += exposure * (0.45f + closeT * 0.95f);
+		}
+
+		return visibility;
+	}
+
+	private float ComputePlayerExposure(Vector3 eyePos, Vector3 eyeForward, float maxRange)
+	{
 		Node3D playerCam = _player.GetNodeOrNull<Node3D>("Head/Camera3D");
-		Vector3 headSample = playerCam != null ? playerCam.GlobalPosition : _player.GlobalPosition + Vector3.Up * 0.55f;
-		Vector3 torsoSample = _player.GlobalPosition;
+		Vector3 bodyCenter = _player.GlobalPosition;
+		float stanceHeight = _player.CurrentStance switch
+		{
+			Player3d.PlayerStance.Prone => _player.ProneHeight,
+			Player3d.PlayerStance.Crouching => _player.CrouchHeight,
+			_ => _player.StandingHeight
+		};
+		float halfH = stanceHeight * 0.5f;
 
-		return CanSeePoint(eyePos, eyeForward, headSample, VisionRange, VisionHalfAngleDeg, allowClosePeripheral: true, targetBody: _player)
-			|| CanSeePoint(eyePos, eyeForward, torsoSample, VisionRange, VisionHalfAngleDeg, allowClosePeripheral: true, targetBody: _player);
+		Vector3 toPlayer = bodyCenter - eyePos;
+		toPlayer.Y = 0.0f;
+		Vector3 right = toPlayer.LengthSquared() > 0.001f
+			? toPlayer.Normalized().Cross(Vector3.Up).Normalized()
+			: Vector3.Right;
+
+		Vector3 headSample = playerCam != null ? playerCam.GlobalPosition : bodyCenter + Vector3.Up * (halfH * 0.72f);
+		Vector3 chestSample = bodyCenter + Vector3.Up * (halfH * 0.18f);
+		Vector3 leftShoulder = chestSample - right * 0.24f;
+		Vector3 rightShoulder = chestSample + right * 0.24f;
+		Vector3 lowerSample = bodyCenter - Vector3.Up * (halfH * 0.42f);
+
+		float exposed = 0.0f;
+		if (CanSeePoint(eyePos, eyeForward, headSample, maxRange, VisionHalfAngleDeg, allowClosePeripheral: true, targetBody: _player)) exposed += 0.28f;
+		if (CanSeePoint(eyePos, eyeForward, chestSample, maxRange, VisionHalfAngleDeg, allowClosePeripheral: true, targetBody: _player)) exposed += 0.24f;
+		if (CanSeePoint(eyePos, eyeForward, leftShoulder, maxRange, VisionHalfAngleDeg, allowClosePeripheral: true, targetBody: _player)) exposed += 0.16f;
+		if (CanSeePoint(eyePos, eyeForward, rightShoulder, maxRange, VisionHalfAngleDeg, allowClosePeripheral: true, targetBody: _player)) exposed += 0.16f;
+		if (CanSeePoint(eyePos, eyeForward, lowerSample, maxRange, VisionHalfAngleDeg, allowClosePeripheral: true, targetBody: _player)) exposed += 0.16f;
+
+		return Mathf.Clamp(exposed, 0.0f, 1.0f);
+	}
+
+	private float ComputePlayerIllumination(Vector3 samplePos)
+	{
+		float lightLevel = AmbientVisibilityFloor;
+
+		// 1. Check if the NPC's own searchlight beam is sweeping across the player
+		if (_searchLight != null && _searchLight.IsVisibleInTree() && _searchLight.LightEnergy > 0.05f)
+		{
+			lightLevel += EvaluateSpotContribution(_searchLight, samplePos, null);
+		}
+
+		// 2. Check all external lights (player's flashlight, dropped flashlights, ambient lamps)
+		for (int i = 0; i < _externalLights.Count; i++)
+		{
+			Light3D light = _externalLights[i];
+			if (!IsInstanceValid(light) || !light.IsVisibleInTree() || light.LightEnergy < MinDetectableLightEnergy)
+				continue;
+
+			CollisionObject3D lightOwnerBody = light.GetParent() as CollisionObject3D;
+			float dist = light.GlobalPosition.DistanceTo(samplePos);
+
+			if (light is SpotLight3D spot)
+			{
+				// If the player is actively carrying a lit flashlight (hand or chest), lens glare & bounce light expose them
+				if (dist <= 0.95f)
+				{
+					lightLevel += 0.45f * Mathf.Clamp(spot.LightEnergy / 1.5f, 0.35f, 1.0f);
+				}
+				else
+				{
+					lightLevel += EvaluateSpotContribution(spot, samplePos, lightOwnerBody);
+				}
+			}
+			else if (light is OmniLight3D omni && dist <= omni.OmniRange)
+			{
+				if (HasClearWorldRay(omni.GlobalPosition, samplePos, lightOwnerBody))
+				{
+					float falloff = 1.0f - (dist / Mathf.Max(omni.OmniRange, 0.1f));
+					lightLevel += falloff * falloff * Mathf.Clamp(omni.LightEnergy * 0.7f, 0.1f, 1.0f);
+				}
+			}
+		}
+
+		return Mathf.Clamp(lightLevel, AmbientVisibilityFloor, 1.0f);
+	}
+
+	private float EvaluateSpotContribution(SpotLight3D spot, Vector3 point, CollisionObject3D lightOwnerBody)
+	{
+		Vector3 lightPos = spot.GlobalPosition;
+		Vector3 toPoint = point - lightPos;
+		float dist = toPoint.Length();
+		if (dist < 0.05f || dist > spot.SpotRange)
+			return 0.0f;
+
+		Vector3 spotForward = -spot.GlobalTransform.Basis.Z.Normalized();
+		float angleDeg = Mathf.RadToDeg(spotForward.AngleTo(toPoint / dist));
+		if (angleDeg > spot.SpotAngle)
+			return 0.0f;
+
+		if (!HasClearWorldRay(lightPos, point, lightOwnerBody))
+			return 0.0f;
+
+		float distFalloff = 1.0f - (dist / Mathf.Max(spot.SpotRange, 0.1f));
+		float coneFalloff = 1.0f - (angleDeg / Mathf.Max(spot.SpotAngle, 1.0f));
+		float energyScale = Mathf.Clamp(spot.LightEnergy / 1.5f, 0.25f, 1.25f);
+		return distFalloff * Mathf.Sqrt(coneFalloff) * energyScale;
+	}
+
+	private float GetStanceVisibilityMultiplier()
+	{
+		return _player.CurrentStance switch
+		{
+			Player3d.PlayerStance.Prone => ProneVisibilityMultiplier,
+			Player3d.PlayerStance.Crouching => CrouchVisibilityMultiplier,
+			_ => 1.0f
+		};
+	}
+
+	private float GetMovementVisibilityMultiplier()
+	{
+		if (_player.IsSprinting)
+			return SprintVisibilityMultiplier;
+
+		float horizSpeed = new Vector2(_player.LinearVelocity.X, _player.LinearVelocity.Z).Length();
+		if (horizSpeed < 0.15f)
+			return StillVisibilityMultiplier;
+
+		float moveT = Mathf.Clamp((horizSpeed - 0.15f) / Mathf.Max(_player.WalkSpeed - 0.15f, 0.5f), 0.0f, 1.0f);
+		return Mathf.Lerp(StillVisibilityMultiplier, 1.25f, moveT);
 	}
 
 	private void CheckExternalLights()
 	{
-		_lightScanTimer -= SenseCheckInterval;
-		if (_lightScanTimer <= 0.0f)
-		{
-			RefreshExternalLights();
-			_lightScanTimer = 1.5f;
-		}
 
 		if (_externalLights.Count == 0)
 			return;
@@ -326,6 +606,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 		Vector3 bodyCenter = GlobalPosition + Vector3.Up * 1.0f;
 
 		bool foundLight = false;
+		ulong bestLightId = 0;
 		Vector3 bestInvestigatePos = Vector3.Zero;
 		float bestScore = 0.0f;
 
@@ -338,13 +619,44 @@ public partial class NoiseInvestigator : CharacterBody3D
 				continue;
 			}
 
-			// Skip turned-off, hidden, or dim ambient-fill lights
-			if (!light.IsVisibleInTree() || light.LightEnergy < MinDetectableLightEnergy)
+			ulong lightId = light.GetInstanceId();
+			if (!_lightMemories.TryGetValue(lightId, out LightMemory mem))
+			{
+				mem = new LightMemory { LastPos = light.GlobalPosition };
+				_lightMemories[lightId] = mem;
+			}
+
+			// Skip turned-off, hidden, or dim ambient-fill lights; turning a light off and back on resets interest
+			bool isLit = light.IsVisibleInTree() && light.LightEnergy >= MinDetectableLightEnergy;
+			if (!isLit)
+			{
+				mem.WasLit = false;
+				mem.AttentionStartTime = -1.0f;
 				continue;
+			}
+
+			Vector3 lightPos = light.GlobalPosition;
+			if (!mem.WasLit || mem.LastPos.DistanceTo(lightPos) >= LightMoveResetDistance)
+			{
+				// Light just switched on or moved (e.g. player picked it up / threw it): fresh interest
+				mem.WasLit = true;
+				mem.LastPos = lightPos;
+				mem.IgnoredUntil = 0.0f;
+				mem.AttentionStartTime = -1.0f;
+			}
+
+			// Lose interest in a stationary light that has already been checked or held attention too long
+			if (_elapsedTime < mem.IgnoredUntil)
+				continue;
+
+			if (mem.AttentionStartTime >= 0.0f && (_elapsedTime - mem.AttentionStartTime) >= LightInterestDuration)
+			{
+				MarkLightIgnored(lightId);
+				continue;
+			}
 
 			// Ignore the light's own parent physics body (e.g. Flashlight RigidBody3D) so it doesn't self-occlude rays
 			CollisionObject3D lightOwnerBody = light.GetParent() as CollisionObject3D;
-			Vector3 lightPos = light.GlobalPosition;
 			float distToSource = eyePos.DistanceTo(lightPos);
 
 			// Case A: A SpotLight3D (like the player's flashlight) is shining directly onto the NPC,
@@ -358,6 +670,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 					{
 						bestScore = score;
 						bestInvestigatePos = lightPos;
+						bestLightId = lightId;
 						foundLight = true;
 					}
 					continue;
@@ -374,6 +687,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 				{
 					bestScore = score;
 					bestInvestigatePos = lightPos;
+					bestLightId = lightId;
 					foundLight = true;
 				}
 				continue;
@@ -392,6 +706,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 						bestScore = score;
 						// Walk toward the lit patch so the NPC rounds the corner to see what's shining the light
 						bestInvestigatePos = beamSplashPos;
+						bestLightId = lightId;
 						foundLight = true;
 					}
 				}
@@ -401,9 +716,15 @@ public partial class NoiseInvestigator : CharacterBody3D
 		if (!foundLight)
 			return;
 
-		// Avoid recalculating paths every 0.12s if we're already heading to roughly the same lit spot
-		bool alreadyInvestigating = CurrentState == NpcState.InvestigatingMove;
-		if (alreadyInvestigating && _retargetTimer > 0.0f &&
+		// Don't keep restarting investigation on the same stationary light while already checking it or sweeping nearby
+		bool busyWithSameLight = _investigatingLightId == bestLightId
+			&& (CurrentState == NpcState.InvestigatingMove || CurrentState == NpcState.SearchingMove || CurrentState == NpcState.InvestigatingLook);
+		if (busyWithSameLight && _currentInvestigatePos.DistanceTo(bestInvestigatePos) < LightRetargetMoveThreshold)
+		{
+			return;
+		}
+
+		if (CurrentState == NpcState.InvestigatingMove && _retargetTimer > 0.0f &&
 			_currentInvestigatePos.DistanceTo(bestInvestigatePos) < LightRetargetMoveThreshold)
 		{
 			return;
@@ -414,8 +735,13 @@ public partial class NoiseInvestigator : CharacterBody3D
 			GD.Print($"[NoiseInvestigator] Noticed external light at {bestInvestigatePos}.");
 		}
 
+		if (_lightMemories.TryGetValue(bestLightId, out LightMemory activeMem) && activeMem.AttentionStartTime < 0.0f)
+		{
+			activeMem.AttentionStartTime = _elapsedTime;
+		}
+
 		_retargetTimer = RetargetCooldown;
-		StartInvestigating(bestInvestigatePos, AlertSpeed);
+		StartInvestigating(bestInvestigatePos, AlertSpeed, bestLightId);
 	}
 
 	private bool IsSpotLightIlluminatingPoint(SpotLight3D spot, Vector3 point, CollisionObject3D lightOwnerBody = null)
@@ -617,22 +943,115 @@ public partial class NoiseInvestigator : CharacterBody3D
 			: -GlobalTransform.Basis.Z.Normalized();
 	}
 
-	private void StartInvestigating(Vector3 worldPos, float speed)
+	private bool IsInPostLosPriorityWindow()
+	{
+		return _isPostLosSearch && _postLosPriorityTimer > 0.0f;
+	}
+
+	private void UpdateLastKnownPlayerDirection(Vector3 currentPlayerPos)
+	{
+		if (_player != null && IsInstanceValid(_player))
+		{
+			Vector3 horizVel = new Vector3(_player.LinearVelocity.X, 0.0f, _player.LinearVelocity.Z);
+			if (horizVel.LengthSquared() > 0.1225f) // > 0.35 m/s
+			{
+				_lastKnownPlayerMoveDir = horizVel.Normalized();
+				return;
+			}
+		}
+
+		if (_lastKnownPlayerPos != Vector3.Zero)
+		{
+			Vector3 delta = currentPlayerPos - _lastKnownPlayerPos;
+			delta.Y = 0.0f;
+			if (delta.LengthSquared() > 0.0225f) // > 0.15 m
+			{
+				_lastKnownPlayerMoveDir = delta.Normalized();
+				return;
+			}
+		}
+
+		if (_lastKnownPlayerMoveDir.LengthSquared() < 0.01f)
+		{
+			Vector3 away = currentPlayerPos - GlobalPosition;
+			away.Y = 0.0f;
+			if (away.LengthSquared() > 0.01f)
+				_lastKnownPlayerMoveDir = away.Normalized();
+		}
+	}
+
+	private void StartInvestigating(Vector3 worldPos, float speed, ulong lightId = 0, bool isPostLosPursuit = false)
 	{
 		_activeMoveSpeed = speed;
 		_currentInvestigatePos = worldPos;
+		_investigatingLightId = lightId;
+		_isPostLosSearch = isPostLosPursuit;
+		_postLosPriorityTimer = isPostLosPursuit ? PostLosSearchPriorityDuration : 0.0f;
+		_searchPoints.Clear();
 		SetPathTo(worldPos);
 		CurrentState = NpcState.InvestigatingMove;
 	}
 
-	private void SetPathTo(Vector3 targetWorldPos)
+	// Called once the NPC reaches a disturbance: marks any stationary light as checked so it won't
+	// obsess over a dropped flashlight, then queues 2-3 nearby corridor spots to sweep before leaving.
+	// After losing LOS on the player, biases those spots forward in the player's last travel direction.
+	private void BeginLocalAreaSearch()
+	{
+		if (_investigatingLightId != 0)
+		{
+			MarkLightIgnored(_investigatingLightId);
+		}
+
+		_searchPoints.Clear();
+		if (_generator != null && SearchSpotCount > 0)
+		{
+			Vector3 preferredDir = _isPostLosSearch ? _lastKnownPlayerMoveDir : Vector3.Zero;
+			List<Vector3> nearby = _generator.GetNearbySearchPoints(_currentInvestigatePos, SearchSpotCount, SearchRadiusSteps, preferredDir);
+			for (int i = 0; i < nearby.Count; i++)
+			{
+				_searchPoints.Enqueue(nearby[i]);
+			}
+		}
+
+		CurrentState = NpcState.InvestigatingLook;
+		_lookTimer = _searchPoints.Count > 0
+			? (_isPostLosSearch ? SearchSpotPauseDuration * 0.55f : SearchSpotPauseDuration)
+			: InvestigateLookDuration;
+		_currentTargetLoudness = 0.0f;
+	}
+
+	private void MarkLightIgnored(ulong lightId)
+	{
+		if (_lightMemories.TryGetValue(lightId, out LightMemory mem))
+		{
+			mem.IgnoredUntil = _elapsedTime + LightIgnoreCooldown;
+			mem.AttentionStartTime = -1.0f;
+		}
+		if (_investigatingLightId == lightId)
+			_investigatingLightId = 0;
+	}
+
+	private void SetPathTo(Vector3 targetWorldPos, bool prependCellCenter = false)
 	{
 		_path.Clear();
 		_pathIndex = 0;
+		_activePathGoal = targetWorldPos;
+		_stuckTimer = 0.0f;
+		_lastProgressPos = GlobalPosition;
+
+		if (!prependCellCenter)
+			_stuckRecoveryAttempts = 0;
 
 		if (_generator != null)
 		{
 			List<Vector3> corridorPath = _generator.FindCorridorPath(GlobalPosition, targetWorldPos);
+			if (prependCellCenter)
+			{
+				Vector3 cellCenter = _generator.GetCellCenterWorld(GlobalPosition);
+				if (corridorPath.Count == 0 || corridorPath[0].DistanceTo(cellCenter) > 0.25f)
+					_path.Add(cellCenter);
+			}
+
 			if (corridorPath.Count > 0)
 			{
 				_path.AddRange(corridorPath);
@@ -658,7 +1077,10 @@ public partial class NoiseInvestigator : CharacterBody3D
 		Vector3 toTarget = target - GlobalPosition;
 		toTarget.Y = 0.0f;
 
-		if (toTarget.Length() <= WaypointReachRadius)
+		bool isFinalWaypoint = _pathIndex >= _path.Count - 1;
+		float reachRadius = isFinalWaypoint ? FinalWaypointReachRadius : WaypointReachRadius;
+
+		if (toTarget.Length() <= reachRadius)
 		{
 			_pathIndex++;
 			if (_pathIndex >= _path.Count)
@@ -676,13 +1098,161 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 		if (toTarget.LengthSquared() > 0.0001f)
 		{
-			Vector3 dir = toTarget.Normalized();
-			vel.X = Mathf.Lerp(vel.X, dir.X * _activeMoveSpeed, 10.0f * dt);
-			vel.Z = Mathf.Lerp(vel.Z, dir.Z * _activeMoveSpeed, 10.0f * dt);
+			Vector3 desiredDir = toTarget.Normalized();
+			Vector3 steeredDir = ComputeSteeredMoveDir(desiredDir);
+			vel.X = Mathf.Lerp(vel.X, steeredDir.X * _activeMoveSpeed, 11.0f * dt);
+			vel.Z = Mathf.Lerp(vel.Z, steeredDir.Z * _activeMoveSpeed, 11.0f * dt);
 
-			// Rotate smoothly to face the corridor direction (-Z forward)
-			float targetYaw = Mathf.Atan2(-dir.X, -dir.Z);
+			// Rotate smoothly to face our travel direction (-Z forward)
+			float targetYaw = Mathf.Atan2(-steeredDir.X, -steeredDir.Z);
 			Rotation = new Vector3(0.0f, Mathf.LerpAngle(Rotation.Y, targetYaw, TurnSpeed * dt), 0.0f);
+		}
+	}
+
+	// Checks both left and right shoulder rays so the NPC doesn't try to sprint straight across a corner
+	// when only a hairline eye-height ray can see the player.
+	private bool HasClearBodyPathTo(Vector3 targetWorldPos)
+	{
+		Vector3 origin = GlobalPosition + Vector3.Up * 0.9f;
+		Vector3 target = new Vector3(targetWorldPos.X, origin.Y, targetWorldPos.Z);
+		Vector3 flat = target - origin;
+		if (flat.LengthSquared() < 0.04f)
+			return true;
+
+		Vector3 right = flat.Normalized().Cross(Vector3.Up).Normalized();
+		const float shoulderHalfWidth = 0.24f;
+		return HasClearWorldRay(origin + right * shoulderHalfWidth, target + right * shoulderHalfWidth, _player)
+			&& HasClearWorldRay(origin - right * shoulderHalfWidth, target - right * shoulderHalfWidth, _player);
+	}
+
+	// Lightweight whisker avoidance that nudges the NPC away from doorway jambs and corner walls
+	// so its capsule slides cleanly around turns instead of catching on edges.
+	private Vector3 ComputeSteeredMoveDir(Vector3 desiredDir)
+	{
+		var spaceState = GetWorld3D()?.DirectSpaceState;
+		if (spaceState == null)
+			return desiredDir;
+
+		Vector3 origin = GlobalPosition + Vector3.Up * 0.85f;
+		Vector3 right = new Vector3(-desiredDir.Z, 0.0f, desiredDir.X);
+		var exclude = new Godot.Collections.Array<Rid> { GetRid() };
+		if (_player != null && IsInstanceValid(_player))
+			exclude.Add(_player.GetRid());
+
+		float steerBias = 0.0f;
+		const float diagDist = 0.65f;
+		const float sideDist = 0.42f;
+
+		Vector3 leftDiag = (desiredDir * 0.84f - right * 0.54f).Normalized();
+		Vector3 rightDiag = (desiredDir * 0.84f + right * 0.54f).Normalized();
+		Vector3 leftSide = (desiredDir * 0.34f - right * 0.94f).Normalized();
+		Vector3 rightSide = (desiredDir * 0.34f + right * 0.94f).Normalized();
+
+		float leftDiagFrac = ProbeWallFraction(spaceState, origin, leftDiag, diagDist, exclude);
+		float rightDiagFrac = ProbeWallFraction(spaceState, origin, rightDiag, diagDist, exclude);
+		float leftSideFrac = ProbeWallFraction(spaceState, origin, leftSide, sideDist, exclude);
+		float rightSideFrac = ProbeWallFraction(spaceState, origin, rightSide, sideDist, exclude);
+
+		if (leftDiagFrac < 1.0f) steerBias += (1.0f - leftDiagFrac) * 0.85f;
+		if (rightDiagFrac < 1.0f) steerBias -= (1.0f - rightDiagFrac) * 0.85f;
+		if (leftSideFrac < 1.0f) steerBias += (1.0f - leftSideFrac) * 0.55f;
+		if (rightSideFrac < 1.0f) steerBias -= (1.0f - rightSideFrac) * 0.55f;
+
+		// If a wall slide collision occurred on the previous physics step, also nudge along its tangent
+		if (GetSlideCollisionCount() > 0)
+		{
+			for (int i = 0; i < GetSlideCollisionCount(); i++)
+			{
+				Vector3 normal = GetSlideCollision(i).GetNormal();
+				normal.Y = 0.0f;
+				if (normal.LengthSquared() > 0.25f)
+				{
+					steerBias += normal.Normalized().Dot(right) * 0.65f;
+				}
+			}
+		}
+
+		if (Mathf.Abs(steerBias) < 0.02f)
+			return desiredDir;
+
+		Vector3 combined = desiredDir + right * Mathf.Clamp(steerBias, -1.1f, 1.1f);
+		combined.Y = 0.0f;
+		return combined.LengthSquared() > 0.0001f ? combined.Normalized() : desiredDir;
+	}
+
+	private static float ProbeWallFraction(PhysicsDirectSpaceState3D spaceState, Vector3 origin, Vector3 dir, float dist, Godot.Collections.Array<Rid> exclude)
+	{
+		var query = PhysicsRayQueryParameters3D.Create(origin, origin + dir * dist, 1);
+		query.CollideWithAreas = false;
+		query.Exclude = exclude;
+		var hit = spaceState.IntersectRay(query);
+		if (hit.Count == 0)
+			return 1.0f;
+
+		Vector3 hitPos = (Vector3)hit["position"];
+		return Mathf.Clamp(origin.DistanceTo(hitPos) / dist, 0.0f, 1.0f);
+	}
+
+	// Detects if the NPC snagged on a corner or physics prop and pulls it back to the current cell center
+	private void UpdateStuckRecovery(float dt)
+	{
+		bool shouldBeMoving = CurrentState == NpcState.InvestigatingMove
+			|| CurrentState == NpcState.SearchingMove
+			|| CurrentState == NpcState.Returning
+			|| (CurrentState == NpcState.Chasing && GlobalPosition.DistanceTo(_lastKnownPlayerPos) > StopDistanceFromPlayer + 0.35f);
+
+		if (!shouldBeMoving)
+		{
+			_stuckTimer = 0.0f;
+			_stuckRecoveryAttempts = 0;
+			_lastProgressPos = GlobalPosition;
+			return;
+		}
+
+		Vector3 delta = GlobalPosition - _lastProgressPos;
+		delta.Y = 0.0f;
+		if (delta.Length() >= 0.16f)
+		{
+			_lastProgressPos = GlobalPosition;
+			_stuckTimer = 0.0f;
+			_stuckRecoveryAttempts = 0;
+			return;
+		}
+
+		_stuckTimer += dt;
+		if (_stuckTimer < 0.55f)
+			return;
+
+		_stuckTimer = 0.0f;
+		_stuckRecoveryAttempts++;
+
+		if (_stuckRecoveryAttempts <= 2)
+		{
+			Vector3 goal = CurrentState switch
+			{
+				NpcState.Returning => _homePosition,
+				NpcState.Chasing => _lastKnownPlayerPos,
+				NpcState.SearchingMove => _activePathGoal,
+				_ => _currentInvestigatePos
+			};
+			SetPathTo(goal, prependCellCenter: true);
+			return;
+		}
+
+		// If a target spot is genuinely unreachable (e.g. wedged behind debris), wrap up cleanly instead of freezing
+		_stuckRecoveryAttempts = 0;
+		if (CurrentState == NpcState.InvestigatingMove)
+		{
+			BeginLocalAreaSearch();
+		}
+		else if (CurrentState == NpcState.SearchingMove)
+		{
+			CurrentState = NpcState.InvestigatingLook;
+			_lookTimer = SearchSpotPauseDuration * 0.6f;
+		}
+		else if (CurrentState == NpcState.Returning)
+		{
+			CurrentState = NpcState.Idle;
 		}
 	}
 
@@ -744,13 +1314,15 @@ public partial class NoiseInvestigator : CharacterBody3D
 		_isSearchLightVisibleToPlayer = false;
 	}
 
-	// Shifts the NPC's searchlight to red-orange while chasing and fades volumetric fog energy to 0 behind walls
+	// Diegetic alertness cue: shifts the searchlight gradually from warm idle -> alert red-orange
+	// as detection builds, and fades volumetric fog energy to 0 behind walls.
 	private void UpdateSearchLight(float dt)
 	{
 		if (_searchLight == null)
 			return;
 
-		Color targetColor = CurrentState == NpcState.Chasing ? SearchLightAlertColor : SearchLightIdleColor;
+		float alertT = CurrentState == NpcState.Chasing ? 1.0f : Mathf.Clamp(_detectionLevel, 0.0f, 0.85f);
+		Color targetColor = SearchLightIdleColor.Lerp(SearchLightAlertColor, alertT);
 		_searchLight.LightColor = _searchLight.LightColor.Lerp(targetColor, 6.0f * dt);
 
 		float targetFogEnergy = _isSearchLightVisibleToPlayer ? SearchLightVisibleFogEnergy : 0.0f;

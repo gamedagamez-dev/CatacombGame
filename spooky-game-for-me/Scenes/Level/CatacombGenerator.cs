@@ -796,7 +796,100 @@ public partial class CatacombGenerator : Node3D
 		return new Vector2I(gx, gy);
 	}
 
-	// Shortest corridor waypoint path between two world positions using BFS over the generated tile graph
+	public Vector3 GetCellCenterWorld(Vector3 worldPos)
+	{
+		Vector2I cell = FindNearestWalkableCell(WorldToGrid(worldPos));
+		return GlobalPosition + GridToWorld(cell);
+	}
+
+	// Picks up to maxPoints nearby walkable corridor cells within maxTileSteps of centerWorld
+	// so the NPC can actively sweep adjacent hallways after reaching a disturbance.
+	// When preferredDir is non-zero, cells lying forward along that travel direction are prioritized first.
+	public List<Vector3> GetNearbySearchPoints(Vector3 centerWorld, int maxPoints, int maxTileSteps = 2, Vector3 preferredDir = default)
+	{
+		var results = new List<Vector3>();
+		if (_walkableGraph.Count == 0 || maxPoints <= 0)
+			return results;
+
+		Vector2I originCell = FindNearestWalkableCell(WorldToGrid(centerWorld));
+		var queue = new Queue<(Vector2I Cell, int Depth)>();
+		var visited = new HashSet<Vector2I> { originCell };
+		var candidates = new List<(Vector2I Cell, int Depth)>();
+		queue.Enqueue((originCell, 0));
+
+		while (queue.Count > 0)
+		{
+			var (curr, depth) = queue.Dequeue();
+			if (depth >= maxTileSteps)
+				continue;
+
+			DirMask mask = _walkableGraph[curr];
+			foreach (var d in Directions)
+			{
+				if ((mask & d.Dir) == 0)
+					continue;
+
+				Vector2I next = curr + d.Offset;
+				if (!_walkableGraph.ContainsKey(next) || visited.Contains(next))
+					continue;
+
+				visited.Add(next);
+				candidates.Add((next, depth + 1));
+				queue.Enqueue((next, depth + 1));
+			}
+		}
+
+		if (candidates.Count == 0)
+			return results;
+
+		var rng = new RandomNumberGenerator();
+		rng.Randomize();
+
+		Vector2 pref2D = new Vector2(preferredDir.X, preferredDir.Z);
+		if (pref2D.LengthSquared() > 0.0025f)
+		{
+			pref2D = pref2D.Normalized();
+			Vector3 originWorld = GlobalPosition + GridToWorld(originCell);
+			var scored = new List<(Vector2I Cell, float Score)>(candidates.Count);
+
+			for (int i = 0; i < candidates.Count; i++)
+			{
+				Vector3 cellWorld = GlobalPosition + GridToWorld(candidates[i].Cell);
+				Vector2 toCell = new Vector2(cellWorld.X - originWorld.X, cellWorld.Z - originWorld.Z);
+				float alignment = toCell.LengthSquared() > 0.0001f ? toCell.Normalized().Dot(pref2D) : 0.0f;
+				// Favor cells in the player's escape direction first; slight jitter breaks symmetric ties naturally
+				float jitter = rng.RandfRange(-0.12f, 0.12f);
+				float score = alignment + jitter;
+				scored.Add((candidates[i].Cell, score));
+			}
+
+			scored.Sort((a, b) => b.Score.CompareTo(a.Score));
+
+			int count = Mathf.Min(maxPoints, scored.Count);
+			for (int i = 0; i < count; i++)
+			{
+				results.Add(GlobalPosition + GridToWorld(scored[i].Cell));
+			}
+			return results;
+		}
+
+		for (int i = candidates.Count - 1; i > 0; i--)
+		{
+			int j = rng.RandiRange(0, i);
+			(candidates[i], candidates[j]) = (candidates[j], candidates[i]);
+		}
+
+		int randomCount = Mathf.Min(maxPoints, candidates.Count);
+		for (int i = 0; i < randomCount; i++)
+		{
+			results.Add(GlobalPosition + GridToWorld(candidates[i].Cell));
+		}
+		return results;
+	}
+
+	// Shortest corridor waypoint path between two world positions using BFS over the generated tile graph.
+	// Keeps turn-cell centers (and a start alignment center when off-axis) so NPCs never cut across
+	// inner 90-degree corners or doorway jambs.
 	public List<Vector3> FindCorridorPath(Vector3 fromWorld, Vector3 toWorld)
 	{
 		var waypoints = new List<Vector3>();
@@ -806,9 +899,13 @@ public partial class CatacombGenerator : Node3D
 		Vector2I startCell = FindNearestWalkableCell(WorldToGrid(fromWorld));
 		Vector2I goalCell = FindNearestWalkableCell(WorldToGrid(toWorld));
 
+		// Pull the final target slightly inward from tile edges so wall-adjacent sounds/light splashes stay reachable
+		Vector3 goalCenter = GlobalPosition + GridToWorld(goalCell);
+		Vector3 clampedGoal = ClampPointInsideCell(new Vector3(toWorld.X, GlobalPosition.Y, toWorld.Z), goalCenter);
+
 		if (startCell == goalCell)
 		{
-			waypoints.Add(new Vector3(toWorld.X, GlobalPosition.Y, toWorld.Z));
+			waypoints.Add(clampedGoal);
 			return waypoints;
 		}
 
@@ -846,6 +943,7 @@ public partial class CatacombGenerator : Node3D
 		if (!found)
 			return waypoints;
 
+		// Full cell sequence from startCell -> ... -> goalCell
 		var cellPath = new List<Vector2I>();
 		Vector2I step = goalCell;
 		while (step != startCell)
@@ -853,15 +951,50 @@ public partial class CatacombGenerator : Node3D
 			cellPath.Add(step);
 			step = cameFrom[step];
 		}
+		cellPath.Add(startCell);
 		cellPath.Reverse();
 
-		// Walk through the center of each intermediate cell, then finish at the exact sound location
-		for (int i = 0; i < cellPath.Count - 1; i++)
+		// If the NPC is off-axis inside startCell (e.g. near a wall or inside the 2x2 landmark room),
+		// align to startCell's center first so it enters the first doorway straight instead of clipping the jamb.
+		Vector3 startCenter = GlobalPosition + GridToWorld(cellPath[0]);
+		Vector3 nextCenter = GlobalPosition + GridToWorld(cellPath[1]);
+		Vector2 segDir = new Vector2(nextCenter.X - startCenter.X, nextCenter.Z - startCenter.Z).Normalized();
+		Vector2 fromOffset = new Vector2(fromWorld.X - startCenter.X, fromWorld.Z - startCenter.Z);
+		float alongAxis = fromOffset.Dot(segDir);
+		float perpDist = Mathf.Abs(fromOffset.X * segDir.Y - fromOffset.Y * segDir.X);
+		if (perpDist > 0.26f || alongAxis < -0.25f)
 		{
-			waypoints.Add(GlobalPosition + GridToWorld(cellPath[i]));
+			waypoints.Add(startCenter);
 		}
-		waypoints.Add(new Vector3(toWorld.X, GlobalPosition.Y, toWorld.Z));
+
+		// Keep every turn-cell center (where corridor direction changes) plus goalCell's center.
+		// Straight runs collapse into a single clean segment while every 90-degree corner stays centered.
+		for (int i = 1; i < cellPath.Count - 1; i++)
+		{
+			Vector2I prevDir = cellPath[i] - cellPath[i - 1];
+			Vector2I nextDir = cellPath[i + 1] - cellPath[i];
+			if (prevDir != nextDir)
+			{
+				waypoints.Add(GlobalPosition + GridToWorld(cellPath[i]));
+			}
+		}
+
+		// Always pass through goalCell's center before angling toward an off-center final target
+		waypoints.Add(goalCenter);
+		if (goalCenter.DistanceTo(clampedGoal) > 0.35f)
+		{
+			waypoints.Add(clampedGoal);
+		}
+
 		return waypoints;
+	}
+
+	private Vector3 ClampPointInsideCell(Vector3 worldPoint, Vector3 cellCenter)
+	{
+		float maxOffset = TileSize * 0.34f;
+		float dx = Mathf.Clamp(worldPoint.X - cellCenter.X, -maxOffset, maxOffset);
+		float dz = Mathf.Clamp(worldPoint.Z - cellCenter.Z, -maxOffset, maxOffset);
+		return new Vector3(cellCenter.X + dx, cellCenter.Y, cellCenter.Z + dz);
 	}
 
 	private Vector2I FindNearestWalkableCell(Vector2I desired)

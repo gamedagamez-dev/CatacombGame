@@ -3,7 +3,7 @@
 [ext_resource type="Script" path="res://Scenes/Entity/NPC/NoiseInvestigator.cs" id="1_npc"]
 
 [sub_resource type="CapsuleShape3D" id="CapsuleShape3D_npc"]
-radius = 0.32
+radius = 0.26
 height = 1.85
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_body"]
