@@ -56,6 +56,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	private static readonly Color SearchLightIdleColor = new(0.98f, 0.78f, 0.48f);
 	private static readonly Color SearchLightAlertColor = new(1.0f, 0.36f, 0.22f);
+	private const float SearchLightVisibleFogEnergy = 0.45f;
 
 	private CatacombGenerator _generator;
 	private Node3D _head;
@@ -77,6 +78,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 	private Vector3 _lastKnownPlayerPos;
 	private Vector3 _currentInvestigatePos;
 	private float _stepDistanceAccum;
+	private bool _isSearchLightVisibleToPlayer;
 
 	public void Initialize(CatacombGenerator generator, Vector3 homePosition)
 	{
@@ -210,7 +212,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 				break;
 		}
 
-		UpdateSearchLightColor(dt);
+		UpdateSearchLight(dt);
 
 		Velocity = vel;
 		MoveAndSlide();
@@ -221,6 +223,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 	private void UpdateVisionAndLightSenses()
 	{
 		EnsurePlayerReference();
+		UpdateSearchLightVisibilityToPlayer();
 
 		// 1. Direct line-of-sight check against the player takes highest priority
 		HasLineOfSightToPlayer = CanSeePlayer();
@@ -704,14 +707,54 @@ public partial class NoiseInvestigator : CharacterBody3D
 		_head.Rotation = rot;
 	}
 
-	// Shifts the NPC's searchlight to an aggressive red-orange when it has spotted the player
-	private void UpdateSearchLightColor(float dt)
+	// Checks whether the player can see either the NPC's searchlight or its beam hitting a nearby wall,
+	// so volumetric fog froxels don't bleed a faint glow through solid catacomb walls when fully occluded.
+	private void UpdateSearchLightVisibilityToPlayer()
+	{
+		if (_searchLight == null || _player == null || !IsInstanceValid(_player))
+		{
+			_isSearchLightVisibleToPlayer = false;
+			return;
+		}
+
+		Node3D playerCam = _player.GetNodeOrNull<Node3D>("Head/Camera3D");
+		Vector3 camPos = playerCam != null ? playerCam.GlobalPosition : _player.GlobalPosition + Vector3.Up * 0.55f;
+		Vector3 lightPos = _searchLight.GlobalPosition;
+
+		if (camPos.DistanceTo(lightPos) > _searchLight.SpotRange + 10.0f)
+		{
+			_isSearchLightVisibleToPlayer = false;
+			return;
+		}
+
+		if (HasClearWorldRay(camPos, lightPos, _player))
+		{
+			_isSearchLightVisibleToPlayer = true;
+			return;
+		}
+
+		// Still allow the volumetric cone if the beam itself is sweeping into a corridor the player can see
+		if (TryGetSpotBeamHit(_searchLight, null, out Vector3 beamSplash) &&
+			HasClearWorldRay(camPos, beamSplash, _player))
+		{
+			_isSearchLightVisibleToPlayer = true;
+			return;
+		}
+
+		_isSearchLightVisibleToPlayer = false;
+	}
+
+	// Shifts the NPC's searchlight to red-orange while chasing and fades volumetric fog energy to 0 behind walls
+	private void UpdateSearchLight(float dt)
 	{
 		if (_searchLight == null)
 			return;
 
 		Color targetColor = CurrentState == NpcState.Chasing ? SearchLightAlertColor : SearchLightIdleColor;
 		_searchLight.LightColor = _searchLight.LightColor.Lerp(targetColor, 6.0f * dt);
+
+		float targetFogEnergy = _isSearchLightVisibleToPlayer ? SearchLightVisibleFogEnergy : 0.0f;
+		_searchLight.LightVolumetricFogEnergy = Mathf.Lerp(_searchLight.LightVolumetricFogEnergy, targetFogEnergy, 10.0f * dt);
 	}
 
 	// Emits heavier, lower-pitched footsteps through AcousticSystem so the player can hear
