@@ -95,6 +95,9 @@ public partial class Player3d : RigidBody3D
 	public bool IsNoclip => _isNoclip;
 	public bool IsFullbright => _isFullbright;
 	public bool IsSatchelOpen => _satchel != null && _satchel.IsOpen;
+	public bool HasChestItem => _chestItem != null && IsInstanceValid(_chestItem);
+	public bool HasChestFlashlight => _chestItem is Flashlight && IsInstanceValid(_chestItem);
+	public RigidBody3D ChestItem => HasChestItem ? _chestItem : null;
 	public RigidBody3D HeldBody => _heldBody;
 	public bool CanGrabTarget => _heldBody == null && !_isNoclip && !IsSatchelOpen && _grabRay != null && _grabRay.IsColliding() && _grabRay.GetCollider() is RigidBody3D body && body != this;
 
@@ -163,6 +166,15 @@ public partial class Player3d : RigidBody3D
 	private float _heldDistance = 1.6f;
 	private float _heldStuckTimer;
 
+	// Dedicated chest pocket mount for holstering any grabbable item (flashlights gain hands-free aim + satchel light)
+	private Node3D _chestPocketMount;
+	private RigidBody3D _chestItem;
+	private Node _chestOriginalParent;
+	private Vector3 _chestOriginalScale;
+	private uint _chestOriginalLayer;
+	private uint _chestOriginalMask;
+	private bool _chestOriginalFreeze;
+
 	public override void _Ready()
 	{
 		// Lock rotation so the physics capsule stays upright; keep contacts active for wall-sliding
@@ -181,6 +193,13 @@ public partial class Player3d : RigidBody3D
 		_grabRay = GetNode<RayCast3D>("Head/Camera3D/GrabRay");
 		_grabTarget = GetNode<Marker3D>("Head/Camera3D/GrabTarget");
 		_satchel = GetNodeOrNull<PlayerSatchel>("Head/Camera3D/PlayerSatchel");
+
+		_chestPocketMount = new Node3D
+		{
+			Name = "ChestPocketMount",
+			Position = new Vector3(-0.17f, -0.28f, -0.24f)
+		};
+		_head.AddChild(_chestPocketMount);
 
 		if (FootstepSound == null && ResourceLoader.Exists("res://Assets/SoundAssets/Footstep.ogg"))
 		{
@@ -359,6 +378,12 @@ public partial class Player3d : RigidBody3D
 			return;
 		}
 
+		if (@event.IsActionPressed("holster_flashlight"))
+		{
+			InteractWithChestPocketQuick();
+			return;
+		}
+
 		if (IsSatchelOpen)
 			return;
 
@@ -384,9 +409,12 @@ public partial class Player3d : RigidBody3D
 			else
 				TryGrabBody();
 		}
-		else if (@event.IsActionPressed("use_item") && _heldBody is Flashlight heldFlashlight)
+		else if (@event.IsActionPressed("use_item"))
 		{
-			heldFlashlight.Toggle();
+			if (_heldBody is Flashlight heldFlashlight)
+				heldFlashlight.Toggle();
+			else if (_chestItem is Flashlight chestFlashlight && IsInstanceValid(chestFlashlight))
+				chestFlashlight.Toggle();
 		}
 		else if (@event.IsActionPressed("throw") && _heldBody != null)
 		{
@@ -425,6 +453,7 @@ public partial class Player3d : RigidBody3D
 		UpdateHeadbobAndCameraShake(dt);
 		UpdateFootstepAcoustics(dt);
 		UpdateGrabbedBody(dt);
+		UpdateChestItem(dt);
 	}
 
 	private void UpdateNoclip(float dt)
@@ -975,6 +1004,179 @@ public partial class Player3d : RigidBody3D
 	public void CloseSatchel()
 	{
 		_satchel?.SetOpen(false);
+	}
+
+	// Single-button chest pocket action (R key or clicking the chest pad beside the open satchel):
+	// holsters the held item, draws the chest item, or swaps them if both are occupied.
+	public bool InteractWithChestPocketQuick()
+	{
+		bool holding = _heldBody != null && IsInstanceValid(_heldBody);
+		bool hasChest = HasChestItem;
+
+		if (holding && !hasChest)
+			return TryHolsterHeldItemToChest();
+
+		if (!holding && hasChest)
+			return TryEquipChestItem();
+
+		if (holding && hasChest)
+		{
+			RigidBody3D incoming = DetachHeldBodyForStow();
+			if (incoming == null)
+				return false;
+
+			RigidBody3D outgoing = RestoreChestItemToWorld();
+			HolsterBodyToChest(incoming);
+			if (outgoing != null)
+				GrabBodyDirect(outgoing);
+			return true;
+		}
+
+		return false;
+	}
+
+	// Clips any currently held grabbable item into the player's chest pocket so hands stay free
+	public bool TryHolsterHeldItemToChest()
+	{
+		if (_chestPocketMount == null || HasChestItem || _heldBody == null || !IsInstanceValid(_heldBody))
+			return false;
+
+		RigidBody3D item = DetachHeldBodyForStow();
+		if (item == null)
+			return false;
+
+		HolsterBodyToChest(item);
+		return true;
+	}
+
+	private void HolsterBodyToChest(RigidBody3D item)
+	{
+		_chestItem = item;
+		_chestOriginalParent = item.GetParent();
+		_chestOriginalScale = item.Scale;
+		_chestOriginalLayer = item.CollisionLayer;
+		_chestOriginalMask = item.CollisionMask;
+		_chestOriginalFreeze = item.Freeze;
+
+		item.LinearVelocity = Vector3.Zero;
+		item.AngularVelocity = Vector3.Zero;
+		item.Freeze = true;
+		item.CollisionLayer = 0;
+		item.CollisionMask = 0;
+
+		item.GetParent()?.RemoveChild(item);
+		_chestPocketMount.AddChild(item);
+		item.Position = Vector3.Zero;
+		item.Rotation = Vector3.Zero;
+		// Keep flashlights full-size for accurate beam placement; slightly tuck generic props
+		item.Scale = item is Flashlight ? _chestOriginalScale : _chestOriginalScale * 0.80f;
+	}
+
+	// Unclips the chest-pocket item straight back into the player's hand
+	public bool TryEquipChestItem()
+	{
+		if (!HasChestItem || _heldBody != null)
+			return false;
+
+		RigidBody3D item = RestoreChestItemToWorld();
+		if (item == null)
+			return false;
+
+		GrabBodyDirect(item);
+		return true;
+	}
+
+	private RigidBody3D RestoreChestItemToWorld()
+	{
+		if (!HasChestItem)
+			return null;
+
+		RigidBody3D item = _chestItem;
+		_chestItem = null;
+
+		Node restoreParent = IsInstanceValid(_chestOriginalParent)
+			? _chestOriginalParent
+			: GetTree().CurrentScene;
+
+		Vector3 localSpawn = item is Flashlight
+			? new Vector3(0.18f, -0.16f, -0.58f)
+			: new Vector3(0.0f, -0.06f, -0.82f);
+		Vector3 worldPos = _camera.ToGlobal(localSpawn);
+
+		item.GetParent()?.RemoveChild(item);
+		restoreParent?.AddChild(item);
+
+		item.Scale = _chestOriginalScale;
+		item.CollisionLayer = _chestOriginalLayer;
+		item.CollisionMask = _chestOriginalMask;
+		item.Freeze = _chestOriginalFreeze;
+
+		Transform3D xform = new Transform3D(_camera.GlobalTransform.Basis, worldPos);
+		item.GlobalTransform = xform;
+		PhysicsServer3D.BodySetState(item.GetRid(), PhysicsServer3D.BodyState.Transform, xform);
+		PhysicsServer3D.BodySetState(item.GetRid(), PhysicsServer3D.BodyState.LinearVelocity, LinearVelocity);
+		PhysicsServer3D.BodySetState(item.GetRid(), PhysicsServer3D.BodyState.AngularVelocity, Vector3.Zero);
+		return item;
+	}
+
+	// Positions the holstered chest item: flashlights shine down the corridor and tilt into the open
+	// satchel; other items rest visibly on the chest-pocket pad while the bag is open and tuck away while walking.
+	private void UpdateChestItem(float dt)
+	{
+		if (_chestPocketMount == null || !HasChestItem)
+			return;
+
+		float lerpT = Mathf.Clamp(dt * 12.0f, 0.0f, 1.0f);
+
+		if (_chestItem is Flashlight)
+		{
+			if (IsSatchelOpen && _satchel != null)
+			{
+				// Position slightly above-left of the open satchel and aim straight into its 5 compartments
+				Vector3 targetWorldPos = _camera.ToGlobal(new Vector3(-0.22f, 0.12f, -0.32f));
+				Vector3 satchelCenter = _satchel.GlobalPosition + (-_camera.GlobalTransform.Basis.Y * 0.02f);
+				Vector3 toSatchel = (satchelCenter - targetWorldPos).Normalized();
+
+				_chestPocketMount.GlobalPosition = _chestPocketMount.GlobalPosition.Lerp(targetWorldPos, lerpT);
+				if (toSatchel.LengthSquared() > 0.001f)
+				{
+					Basis lookBasis = Basis.LookingAt(toSatchel, _camera.GlobalTransform.Basis.Y);
+					Quaternion currQ = _chestPocketMount.GlobalTransform.Basis.GetRotationQuaternion();
+					Quaternion targetQ = lookBasis.GetRotationQuaternion();
+					_chestPocketMount.GlobalBasis = new Basis(currQ.Slerp(targetQ, lerpT));
+				}
+			}
+			else
+			{
+				// Normal chest-pocket carry: follows torso yaw and a gentle portion of vertical pitch
+				Vector3 chestLocalPos = new Vector3(-0.17f, -0.28f, -0.24f);
+				float chestPitch = Mathf.Clamp(_pitch * 0.45f, Mathf.DegToRad(-24.0f), Mathf.DegToRad(18.0f)) - Mathf.DegToRad(4.0f);
+				Quaternion targetLocalQ = Basis.FromEuler(new Vector3(chestPitch, 0.0f, 0.0f)).GetRotationQuaternion();
+				Quaternion currLocalQ = _chestPocketMount.Basis.GetRotationQuaternion();
+
+				_chestPocketMount.Position = _chestPocketMount.Position.Lerp(chestLocalPos, lerpT);
+				_chestPocketMount.Basis = new Basis(currLocalQ.Slerp(targetLocalQ, lerpT));
+			}
+			return;
+		}
+
+		// Non-flashlight items: display on the chest pocket pad while inspecting the satchel,
+		// and tuck quietly below camera view while moving around.
+		if (IsSatchelOpen && _satchel != null && _satchel.TryGetChestPocketAnchorWorld(out Vector3 anchorPos, out Basis anchorBasis))
+		{
+			Vector3 targetWorldPos = anchorPos + anchorBasis.Y * 0.03f;
+			_chestPocketMount.GlobalPosition = _chestPocketMount.GlobalPosition.Lerp(targetWorldPos, lerpT);
+			Quaternion currQ = _chestPocketMount.GlobalTransform.Basis.GetRotationQuaternion();
+			Quaternion targetQ = anchorBasis.GetRotationQuaternion();
+			_chestPocketMount.GlobalBasis = new Basis(currQ.Slerp(targetQ, lerpT));
+		}
+		else
+		{
+			Vector3 tuckedLocalPos = new Vector3(-0.17f, -0.46f, -0.14f);
+			Quaternion currLocalQ = _chestPocketMount.Basis.GetRotationQuaternion();
+			_chestPocketMount.Position = _chestPocketMount.Position.Lerp(tuckedLocalPos, lerpT);
+			_chestPocketMount.Basis = new Basis(currLocalQ.Slerp(Quaternion.Identity, lerpT));
+		}
 	}
 
 	// Hands the currently held body over to the satchel without dropping it on the floor

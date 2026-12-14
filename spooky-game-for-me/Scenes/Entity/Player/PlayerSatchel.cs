@@ -49,9 +49,12 @@ public partial class PlayerSatchel : Node3D
 	private readonly List<MeshInstance3D> _slotPads = new();
 	private readonly List<StandardMaterial3D> _slotPadMaterials = new();
 	private readonly List<StowedItemRecord> _slots = new();
+	private Area3D _chestPocketArea;
+	private StandardMaterial3D _chestPocketMat;
 
 	private float _openAmount;
 	private int _hoveredSlot = -1;
+	private bool _hoveringChestPocket;
 	private float _rattleCooldown;
 	private AudioStream _rattleSound;
 
@@ -97,6 +100,21 @@ public partial class PlayerSatchel : Node3D
 					_slots.Add(null);
 				}
 			}
+		}
+
+		_chestPocketArea = GetNodeOrNull<Area3D>("ChestPocketSlot");
+		if (_chestPocketArea != null)
+		{
+			_chestPocketArea.CollisionLayer = SlotCollisionLayerMask;
+			_chestPocketArea.CollisionMask = 0;
+			MeshInstance3D chestPad = _chestPocketArea.GetNodeOrNull<MeshInstance3D>("Pad");
+			_chestPocketMat = new StandardMaterial3D
+			{
+				AlbedoColor = PadIdleColor,
+				Roughness = 0.85f
+			};
+			if (chestPad != null)
+				chestPad.MaterialOverride = _chestPocketMat;
 		}
 
 		Position = ClosedLocalPos;
@@ -168,7 +186,15 @@ public partial class PlayerSatchel : Node3D
 
 		if (@event is InputEventMouseButton click && click.Pressed && click.ButtonIndex == MouseButton.Left)
 		{
-			int slotIdx = RaycastSlotUnderMouse();
+			Area3D hitArea = RaycastAreaUnderMouse();
+			if (hitArea != null && hitArea == _chestPocketArea)
+			{
+				InteractWithChestPocket();
+				GetViewport().SetInputAsHandled();
+				return;
+			}
+
+			int slotIdx = hitArea != null ? _slotAreas.IndexOf(hitArea) : -1;
 			if (slotIdx >= 0)
 			{
 				InteractWithSlot(slotIdx);
@@ -177,6 +203,13 @@ public partial class PlayerSatchel : Node3D
 		}
 		else if (@event.IsActionPressed("interact"))
 		{
+			if (_hoveringChestPocket)
+			{
+				InteractWithChestPocket();
+				GetViewport().SetInputAsHandled();
+				return;
+			}
+
 			int slotIdx = _hoveredSlot >= 0 ? _hoveredSlot : FindFirstEmptySlot();
 			if (slotIdx >= 0)
 			{
@@ -209,7 +242,9 @@ public partial class PlayerSatchel : Node3D
 
 	private void UpdateSlotHover(float dt)
 	{
-		_hoveredSlot = IsOpen ? RaycastSlotUnderMouse() : -1;
+		Area3D hitArea = IsOpen ? RaycastAreaUnderMouse() : null;
+		_hoveringChestPocket = hitArea != null && hitArea == _chestPocketArea;
+		_hoveredSlot = (hitArea != null && !_hoveringChestPocket) ? _slotAreas.IndexOf(hitArea) : -1;
 
 		for (int i = 0; i < _slotPadMaterials.Count; i++)
 		{
@@ -228,16 +263,54 @@ public partial class PlayerSatchel : Node3D
 				_slots[i].Body.Position = _slots[i].Body.Position.Lerp(targetLocal, Mathf.Clamp(dt * 14.0f, 0.0f, 1.0f));
 			}
 		}
+
+		if (_chestPocketMat != null)
+		{
+			bool hasChestItem = _player != null && _player.HasChestItem;
+			Color baseColor = hasChestItem ? new Color(0.28f, 0.24f, 0.16f) : PadIdleColor;
+			Color targetColor = _hoveringChestPocket
+				? (hasChestItem ? PadOccupiedHoverColor : PadHoverColor)
+				: baseColor;
+			_chestPocketMat.AlbedoColor = _chestPocketMat.AlbedoColor.Lerp(targetColor, Mathf.Clamp(dt * 16.0f, 0.0f, 1.0f));
+		}
 	}
 
-	private int RaycastSlotUnderMouse()
+	public bool TryGetChestPocketAnchorWorld(out Vector3 worldPos, out Basis worldBasis)
+	{
+		if (_chestPocketArea != null && IsInstanceValid(_chestPocketArea))
+		{
+			Transform3D xform = _chestPocketArea.GlobalTransform;
+			worldPos = xform.Origin + xform.Basis.Y * 0.03f;
+			worldBasis = xform.Basis;
+			return true;
+		}
+		worldPos = GlobalPosition;
+		worldBasis = Basis.Identity;
+		return false;
+	}
+
+	private void InteractWithChestPocket()
+	{
+		if (_player == null)
+			return;
+
+		bool hadEmptyHand = _player.HeldBody == null;
+		if (_player.InteractWithChestPocketQuick())
+		{
+			EmitSatchelNoise(ItemTransferLoudness * 0.7f, ItemTransferRange * 0.75f, 0.85f, 1.0f, -12.5f);
+			if (hadEmptyHand)
+				SetOpen(false);
+		}
+	}
+
+	private Area3D RaycastAreaUnderMouse()
 	{
 		if (_camera == null || !IsOpen)
-			return -1;
+			return null;
 
 		var spaceState = GetWorld3D()?.DirectSpaceState;
 		if (spaceState == null)
-			return -1;
+			return null;
 
 		Vector2 mousePos = GetViewport().GetMousePosition();
 		Vector3 rayOrigin = _camera.ProjectRayOrigin(mousePos);
@@ -249,13 +322,9 @@ public partial class PlayerSatchel : Node3D
 
 		var result = spaceState.IntersectRay(query);
 		if (result.Count == 0 || !result.TryGetValue("collider", out Variant colliderVar))
-			return -1;
+			return null;
 
-		if (colliderVar.AsGodotObject() is Area3D hitArea)
-		{
-			return _slotAreas.IndexOf(hitArea);
-		}
-		return -1;
+		return colliderVar.AsGodotObject() as Area3D;
 	}
 
 	private void InteractWithSlot(int slotIndex)

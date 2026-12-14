@@ -194,3 +194,20 @@ mesh = SubResource("BoxMesh_pad_wide")
 
 [node name="Anchor" type="Marker3D" parent="Slots/Slot5"]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.01, 0)
+
+[node name="ChestPocketSlot" type="Area3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.30, 0.03, -0.02)
+collision_layer = 8
+collision_mask = 0
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="ChestPocketSlot"]
+shape = SubResource("BoxShape3D_slot")
+
+[node name="HolsterBody" type="MeshInstance3D" parent="ChestPocketSlot"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.015, 0)
+material_override = SubResource("StandardMaterial3D_leather")
+mesh = SubResource("BoxMesh_pad")
+
+[node name="Pad" type="MeshInstance3D" parent="ChestPocketSlot"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.004, 0)
+mesh = SubResource("BoxMesh_pad")
