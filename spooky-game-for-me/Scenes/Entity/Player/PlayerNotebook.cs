@@ -145,13 +145,14 @@ public partial class PlayerNotebook : Node3D
 			AlbedoColor = new Color(0.18f, 0.13f, 0.10f),
 			Roughness = 0.88f
 		};
-		// Subtle low emission keeps the paper barely legible in pitch dark while flashlight illuminates it crisply
+		// Matte aged paper with zero specular prevents close flashlight beams from blowing out the text
 		var paperMat = new StandardMaterial3D
 		{
-			AlbedoColor = new Color(0.84f, 0.78f, 0.66f),
-			Roughness = 0.96f,
+			AlbedoColor = new Color(0.58f, 0.53f, 0.44f),
+			Roughness = 1.0f,
+			MetallicSpecular = 0.0f,
 			EmissionEnabled = true,
-			Emission = new Color(0.84f, 0.78f, 0.66f),
+			Emission = new Color(0.58f, 0.53f, 0.44f),
 			EmissionEnergyMultiplier = 0.06f
 		};
 
@@ -223,7 +224,7 @@ public partial class PlayerNotebook : Node3D
 			PixelSize = 0.00052f,
 			FontSize = 18,
 			OutlineSize = 0,
-			Modulate = new Color(0.14f, 0.11f, 0.09f, 0.96f),
+			Modulate = new Color(0.08f, 0.06f, 0.05f, 0.98f),
 			HorizontalAlignment = HorizontalAlignment.Left,
 			VerticalAlignment = VerticalAlignment.Top,
 			Shaded = false,

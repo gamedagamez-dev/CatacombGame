@@ -1181,9 +1181,13 @@ public partial class Player3d : RigidBody3D
 			}
 			else if (IsNotebookOpen && _notebook != null)
 			{
-				// Angle the chest flashlight gently onto the open field notebook pages
-				Vector3 targetWorldPos = _camera.ToGlobal(new Vector3(-0.20f, 0.10f, -0.22f));
-				Vector3 toPages = (_notebook.GlobalPosition - targetWorldPos).Normalized();
+				// Pull the chest flashlight back and aim slightly past the notebook so the softer edge
+				// of the beam lights the pages without blowing out the paper text
+				Vector3 targetWorldPos = _camera.ToGlobal(new Vector3(-0.34f, 0.10f, 0.04f));
+				Vector3 softAimPoint = _notebook.GlobalPosition
+					+ _camera.GlobalTransform.Basis.X * 0.14f
+					- _camera.GlobalTransform.Basis.Y * 0.16f;
+				Vector3 toPages = (softAimPoint - targetWorldPos).Normalized();
 				_chestPocketMount.GlobalPosition = _chestPocketMount.GlobalPosition.Lerp(targetWorldPos, lerpT);
 				if (toPages.LengthSquared() > 0.001f)
 				{
