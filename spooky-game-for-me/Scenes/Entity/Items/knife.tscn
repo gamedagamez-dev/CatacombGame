@@ -1,0 +1,75 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://Scenes/Entity/Items/Knife.cs" id="1_knife"]
+[ext_resource type="Script" uid="uid://c7275u8t4thh" path="res://Scenes/Systems/Audio/PhysicsSoundEmitter.cs" id="2_snd"]
+[ext_resource type="AudioStream" uid="uid://bqt3rw05i1h6g" path="res://Assets/SoundAssets/TinCanFalling.ogg" id="3_sfx"]
+
+[sub_resource type="PhysicsMaterial" id="PhysicsMaterial_knife"]
+friction = 0.55
+bounce = 0.15
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_knife"]
+size = Vector3(0.048, 0.052, 0.30)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_handle"]
+albedo_color = Color(0.16, 0.12, 0.09, 1)
+roughness = 0.88
+
+[sub_resource type="BoxMesh" id="BoxMesh_handle"]
+material = SubResource("StandardMaterial3D_handle")
+size = Vector3(0.022, 0.026, 0.11)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_guard"]
+albedo_color = Color(0.28, 0.27, 0.25, 1)
+metallic = 0.72
+roughness = 0.42
+
+[sub_resource type="BoxMesh" id="BoxMesh_guard"]
+material = SubResource("StandardMaterial3D_guard")
+size = Vector3(0.036, 0.04, 0.012)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_blade"]
+albedo_color = Color(0.68, 0.71, 0.74, 1)
+metallic = 0.88
+roughness = 0.26
+
+[sub_resource type="BoxMesh" id="BoxMesh_blade"]
+material = SubResource("StandardMaterial3D_blade")
+size = Vector3(0.005, 0.024, 0.165)
+
+[node name="Knife" type="RigidBody3D"]
+collision_layer = 1
+collision_mask = 7
+mass = 0.28
+physics_material_override = SubResource("PhysicsMaterial_knife")
+continuous_cd = true
+contact_monitor = true
+max_contacts_reported = 8
+script = ExtResource("1_knife")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+shape = SubResource("BoxShape3D_knife")
+
+[node name="HandleMesh" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0.085)
+mesh = SubResource("BoxMesh_handle")
+
+[node name="GuardMesh" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0.024)
+mesh = SubResource("BoxMesh_guard")
+
+[node name="BladeMesh" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.002, -0.064)
+mesh = SubResource("BoxMesh_blade")
+
+[node name="PhysicsSoundEmitter" type="Node" parent="."]
+script = ExtResource("2_snd")
+ImpactSound = ExtResource("3_sfx")
+MinImpactSpeed = 0.85
+MaxImpactSpeed = 8.0
+LoudnessMultiplier = 0.95
+MaxSoundRange = 14.0
+CooldownSeconds = 0.16
+PitchMin = 1.35
+PitchMax = 1.65
+VolumeDbOffset = -4.5

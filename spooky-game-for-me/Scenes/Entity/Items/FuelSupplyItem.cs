@@ -4,7 +4,7 @@ using System;
 // Physical refuel supply item (single-use Battery for Flashlight, or 3-use Oil Canister for OilLantern).
 // Hold the item and press LMB (use_item) while looking at a light source on the ground/table,
 // or while carrying a matching flashlight/lantern in your chest pocket or satchel.
-public partial class FuelSupplyItem : RigidBody3D
+public partial class FuelSupplyItem : RigidBody3D, IAiValuableItem
 {
 	public enum FuelKind
 	{
@@ -18,10 +18,17 @@ public partial class FuelSupplyItem : RigidBody3D
 	[Export] public int UsesRemaining = 1;
 	[Export] public float RefillSeconds = 240.0f;
 
+	[ExportGroup("AI Valuation")]
+	[Export] public int AiItemValue = -1; // -1 uses category default (Battery=55, Oil=60)
+
 	[ExportGroup("Acoustics")]
 	[Export] public float UseNoiseLoudness = 0.24f;
 	[Export] public float UseNoiseRange = 7.0f;
 	[Export] public AudioStream UseAudio;
+
+	public AiItemCategory ItemCategory => Kind == FuelKind.Battery ? AiItemCategory.Battery : AiItemCategory.Oil;
+	public int BaseAiValue => AiItemValue >= 0 ? AiItemValue : (Kind == FuelKind.Battery ? ItemValueCatalog.DefaultBatteryValue : ItemValueCatalog.DefaultOilCanisterValue);
+	public float GetEffectiveAiValue() => UsesRemaining <= 0 ? 0.0f : BaseAiValue * (1.0f + Mathf.Max(0, UsesRemaining - 1) * 0.22f);
 
 	private static AudioStreamWav _defaultBatteryWav;
 	private static AudioStreamWav _defaultOilPourWav;
@@ -73,6 +80,36 @@ public partial class FuelSupplyItem : RigidBody3D
 		return true;
 	}
 
+	// Allows survival NPCs to refuel a carried or stashed flashlight/lantern with matching supplies
+	public bool TryApplyForNpc(Node3D consumer, RigidBody3D target)
+	{
+		if (consumer == null || target == null || !IsInstanceValid(target) || UsesRemaining <= 0)
+			return false;
+
+		if (Kind == FuelKind.Battery)
+		{
+			if (target is not Flashlight flashlight || flashlight.BatteryNormalized >= 0.99f)
+				return false;
+			flashlight.Recharge(RefillSeconds);
+		}
+		else
+		{
+			if (target is not OilLantern lantern || lantern.InfiniteFuel || lantern.FuelNormalized >= 0.99f)
+				return false;
+			lantern.Refill(RefillSeconds);
+		}
+
+		PlayUseAudio(consumer);
+
+		UsesRemaining--;
+		if (UsesRemaining <= 0)
+		{
+			QueueFree();
+		}
+
+		return true;
+	}
+
 	private static Flashlight FindTargetFlashlight(Player3d player)
 	{
 		if (player.GetLookedAtBody() is Flashlight lookedAt)
@@ -91,7 +128,7 @@ public partial class FuelSupplyItem : RigidBody3D
 		return player.FindSatchelItem<OilLantern>();
 	}
 
-	private void PlayUseAudio(Player3d player)
+	private void PlayUseAudio(Node3D consumer)
 	{
 		AudioStream stream = UseAudio ?? (Kind == FuelKind.Battery
 			? (_defaultBatteryWav ??= BuildBatteryClickWav())
@@ -100,11 +137,11 @@ public partial class FuelSupplyItem : RigidBody3D
 		if (AcousticSystem.Instance != null)
 		{
 			AcousticSystem.Instance.EmitSound(
-				player.GlobalPosition,
+				consumer.GlobalPosition,
 				UseNoiseLoudness,
 				UseNoiseRange,
 				AcousticSoundType.ItemUse,
-				player,
+				consumer,
 				stream,
 				0.94f,
 				1.06f,

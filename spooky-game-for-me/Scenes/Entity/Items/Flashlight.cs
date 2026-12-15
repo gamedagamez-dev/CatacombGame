@@ -4,7 +4,7 @@ using System;
 // Physical flashlight prop the player can pick up, drop, and toggle.
 // There's no battery bar on the HUD, so low power is communicated purely through
 // the beam dimming and sputtering as it gets close to dying.
-public partial class Flashlight : RigidBody3D
+public partial class Flashlight : RigidBody3D, IAiValuableItem
 {
 	[ExportGroup("Light & Battery")]
 	[Export] public bool StartOn = true;
@@ -14,8 +14,15 @@ public partial class Flashlight : RigidBody3D
 	[Export] public float LowBatteryThreshold = 0.25f;
 	[Export] public float CriticalBatteryThreshold = 0.08f;
 
+	[ExportGroup("AI Valuation")]
+	[Export] public int AiItemValue = ItemValueCatalog.DefaultFlashlightValue;
+
 	public bool IsOn { get; private set; }
 	public float BatteryNormalized => MaxBatterySeconds > 0.0f ? _battery / MaxBatterySeconds : 0.0f;
+	public SpotLight3D SpotLight => _spotLight;
+	public AiItemCategory ItemCategory => AiItemCategory.LightSource;
+	public int BaseAiValue => AiItemValue;
+	public float GetEffectiveAiValue() => AiItemValue * Mathf.Lerp(0.45f, 1.0f, BatteryNormalized);
 
 	private SpotLight3D _spotLight;
 	private OmniLight3D _ambientFillLight;
@@ -112,17 +119,39 @@ public partial class Flashlight : RigidBody3D
 
 	public void Toggle()
 	{
-		// Don't let the player switch it back on once the battery is completely drained
-		if (!IsOn && _battery <= 0.0f)
+		SetLightEnabled(!IsOn);
+	}
+
+	public void SetLightEnabled(bool enabled)
+	{
+		if (enabled && _battery <= 0.0f)
 			return;
 
-		IsOn = !IsOn;
+		IsOn = enabled;
 		ApplyLightVisuals(IsOn ? FullLightEnergy : 0.0f);
 	}
 
 	public void Recharge(float seconds)
 	{
 		_battery = Mathf.Clamp(_battery + seconds, 0.0f, MaxBatterySeconds);
+	}
+
+	public void ConfigureForNpcCarry()
+	{
+		CollisionLayer = 0;
+		CollisionMask = 1;
+		LinearDamp = 2.6f;
+		AngularDamp = 3.2f;
+		Freeze = false;
+	}
+
+	public void RestoreWorldPhysics(uint collisionLayer, uint collisionMask, float linearDamp, float angularDamp)
+	{
+		CollisionLayer = collisionLayer;
+		CollisionMask = collisionMask;
+		LinearDamp = linearDamp;
+		AngularDamp = angularDamp;
+		Freeze = false;
 	}
 
 	private void ApplyLightVisuals(float energy)

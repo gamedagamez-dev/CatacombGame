@@ -4,7 +4,7 @@ using System;
 // Long-lasting physical oil lantern built around LanternGreybox.glb.
 // Emits a warm, gently flickering 360-degree glow that lasts far longer than the flashlight
 // (15 minutes default) and can be refilled using multi-use Oil Canisters.
-public partial class OilLantern : RigidBody3D
+public partial class OilLantern : RigidBody3D, IAiValuableItem
 {
 	[ExportGroup("Light & Fuel")]
 	[Export] public bool StartOn = true;
@@ -17,9 +17,15 @@ public partial class OilLantern : RigidBody3D
 	[Export] public float LowFuelThreshold = 0.20f;
 	[Export] public float CriticalFuelThreshold = 0.07f;
 
+	[ExportGroup("AI Valuation")]
+	[Export] public int AiItemValue = ItemValueCatalog.DefaultOilLanternValue;
+
 	public bool IsOn { get; private set; }
 	public float FuelNormalized => MaxFuelSeconds > 0.0f ? _fuel / MaxFuelSeconds : 0.0f;
 	public OmniLight3D LanternLight => _lanternLight;
+	public AiItemCategory ItemCategory => AiItemCategory.LightSource;
+	public int BaseAiValue => AiItemValue;
+	public float GetEffectiveAiValue() => AiItemValue * Mathf.Lerp(0.45f, 1.0f, InfiniteFuel ? 1.0f : FuelNormalized);
 
 	// Allows NoiseInvestigator to tint the lantern slightly warmer/redder when hunting
 	// and fade volumetric fog behind walls without fighting the flame flicker.
@@ -125,10 +131,15 @@ public partial class OilLantern : RigidBody3D
 
 	public void Toggle()
 	{
-		if (!IsOn && !InfiniteFuel && _fuel <= 0.0f)
+		SetLightEnabled(!IsOn);
+	}
+
+	public void SetLightEnabled(bool enabled)
+	{
+		if (enabled && !InfiniteFuel && _fuel <= 0.0f)
 			return;
 
-		IsOn = !IsOn;
+		IsOn = enabled;
 		ApplyLightVisuals(IsOn ? FullLightEnergy : 0.0f);
 	}
 
@@ -137,19 +148,32 @@ public partial class OilLantern : RigidBody3D
 		_fuel = Mathf.Clamp(_fuel + seconds, 0.0f, MaxFuelSeconds);
 	}
 
-	public void ConfigureForNpcCarry()
+	public void ConfigureForNpcCarry(bool infiniteFuel = true)
 	{
-		InfiniteFuel = true;
+		InfiniteFuel = infiniteFuel;
 		StartOn = true;
-		_fuel = MaxFuelSeconds;
-		IsOn = true;
+		if (infiniteFuel)
+			_fuel = MaxFuelSeconds;
+		IsOn = InfiniteFuel || _fuel > 0.0f;
 		// Collide with world geometry (layer 1) so the lantern bounces off corridor walls,
 		// without colliding with the NPC (layer 4) or blocking player movement unexpectedly.
 		CollisionLayer = 0;
 		CollisionMask = 1;
 		LinearDamp = 2.6f;
 		AngularDamp = 3.2f;
-		ApplyLightVisuals(FullLightEnergy);
+		Freeze = false;
+		ApplyLightVisuals(IsOn ? FullLightEnergy : 0.0f);
+	}
+
+	public void RestoreWorldPhysics(uint collisionLayer, uint collisionMask, float linearDamp, float angularDamp)
+	{
+		CollisionLayer = collisionLayer;
+		CollisionMask = collisionMask;
+		LinearDamp = linearDamp;
+		AngularDamp = angularDamp;
+		Freeze = false;
+		ColorTintOverride = new Color(1.0f, 0.72f, 0.36f);
+		VolumetricFogEnergyScale = 1.0f;
 	}
 
 	private void ApplyLightVisuals(float energy)

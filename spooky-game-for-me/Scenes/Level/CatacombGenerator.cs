@@ -72,7 +72,9 @@ public partial class CatacombGenerator : Node3D
 	[Export] public bool SpawnSurvivalLandmarkRoom = true;
 	[Export] public PackedScene BigLandmarkSurvivalRoomPiece;
 	[Export] public bool SpawnLandmarkNpc = true;
+	[Export] public bool UseSurvivalNpc = true;
 	[Export] public PackedScene LandmarkNpcScene;
+	[Export] public PackedScene SurvivalNpcScene;
 
 	[ExportGroup("Player Placement")]
 	[Export] public NodePath PlayerPath;
@@ -89,13 +91,17 @@ public partial class CatacombGenerator : Node3D
 	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float WorldConsumableChance = 0.008f;
 	[Export] public PackedScene FoodConsumableScene;
 	[Export] public PackedScene WaterConsumableScene;
+	[Export] public PackedScene BandageScene;
 	[Export] public PackedScene OilLanternScene;
 	[Export] public PackedScene BatteryScene;
 	[Export] public PackedScene OilCanisterScene;
+	[Export] public PackedScene KnifeScene;
 	[Export(PropertyHint.Range, "0.0,1.0,0.005")] public float DeadendBatteryChance = 0.045f;
 	[Export(PropertyHint.Range, "0.0,1.0,0.005")] public float DeadendOilCanisterChance = 0.02f;
 	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float LandmarkBatteryChance = 0.55f;
 	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float LandmarkOilCanisterChance = 0.25f;
+	[Export(PropertyHint.Range, "0.0,1.0,0.001")] public float DeadendKnifeChance = 0.004f;
+	[Export(PropertyHint.Range, "0.0,1.0,0.005")] public float LandmarkKnifeChance = 0.015f;
 
 	[ExportGroup("Modular Pieces")]
 	[Export] public PackedScene StraightPiece;
@@ -296,7 +302,7 @@ public partial class CatacombGenerator : Node3D
 		if (HasLandmark)
 		{
 			SpawnLandmark(BigLandmarkRoomPiece, "Landmark_BigRoom", LandmarkOrigin, landmarkRotSteps);
-			if (SpawnLandmarkNpc && LandmarkNpcScene != null)
+			if (SpawnLandmarkNpc && (SurvivalNpcScene != null || LandmarkNpcScene != null))
 			{
 				SpawnLandmarkNpcEntity();
 			}
@@ -332,13 +338,17 @@ public partial class CatacombGenerator : Node3D
 		{
 			SpawnWorldTinCans(cells, rng);
 		}
-		if (WorldConsumableChance > 0.0f && (FoodConsumableScene != null || WaterConsumableScene != null))
+		if (WorldConsumableChance > 0.0f && (FoodConsumableScene != null || WaterConsumableScene != null || BandageScene != null))
 		{
 			SpawnWorldConsumables(cells, rng);
 		}
 		if (BatteryScene != null || OilCanisterScene != null)
 		{
 			SpawnWorldFuelSupplies(cells, rng, survivalPivot);
+		}
+		if (KnifeScene != null && (DeadendKnifeChance > 0.0f || LandmarkKnifeChance > 0.0f))
+		{
+			SpawnWorldKnives(cells, rng);
 		}
 
 		// 7. Defer player teleport by one frame so Jolt has finished registering all static floor colliders
@@ -880,6 +890,16 @@ public partial class CatacombGenerator : Node3D
 			_tilesRoot.AddChild(water);
 		}
 
+		// Guaranteed bandage sitting on the survival room shelf
+		if (BandageScene != null)
+		{
+			Node3D bandage = BandageScene.Instantiate<Node3D>();
+			bandage.Name = "SurvivalRoom_Bandage";
+			bandage.Position = pivotXform * new Vector3(2.58f, 0.62f, 2.74f);
+			bandage.Rotation = new Vector3(0.0f, yaw + Mathf.DegToRad(26.0f), 0.0f);
+			_tilesRoot.AddChild(bandage);
+		}
+
 		// Guaranteed oil lantern sitting on the survival room shelf
 		if (OilLanternScene != null)
 		{
@@ -977,6 +997,57 @@ public partial class CatacombGenerator : Node3D
 		}
 	}
 
+	// Super-rare probabilistic knife spawns with zero guaranteed spawns anywhere in the catacombs.
+	private void SpawnWorldKnives(Dictionary<Vector2I, DirMask> cells, RandomNumberGenerator rng)
+	{
+		int spawnedCount = 0;
+
+		// 1. Deadends: ultra-rare chance per deadend cell
+		if (DeadendKnifeChance > 0.0f)
+		{
+			foreach (var kvp in cells)
+			{
+				Vector2I cell = kvp.Key;
+				if (cell == SpawnCell || CountBits(kvp.Value) != 1)
+					continue;
+
+				if (rng.Randf() >= DeadendKnifeChance)
+					continue;
+
+				Vector3 tileCenter = GridToWorld(cell);
+				float ox = rng.RandfRange(-0.40f, 0.40f);
+				float oz = rng.RandfRange(-0.40f, 0.40f);
+				SpawnLooseKnife(new Vector3(tileCenter.X + ox, 0.04f, tileCenter.Z + oz), rng, ++spawnedCount);
+			}
+		}
+
+		// 2. Landmark rooms: still super rare, never guaranteed
+		if (LandmarkKnifeChance > 0.0f && HasLandmark && rng.Randf() < LandmarkKnifeChance)
+		{
+			Vector3 landmarkCenter = GridToWorld(LandmarkOrigin) + new Vector3(TileSize * 0.5f, 0.0f, TileSize * 0.5f);
+			float angle = rng.RandfRange(0.0f, Mathf.Tau);
+			float radius = rng.RandfRange(1.25f, 1.95f);
+			SpawnLooseKnife(landmarkCenter + new Vector3(Mathf.Cos(angle) * radius, 0.04f, Mathf.Sin(angle) * radius), rng, ++spawnedCount);
+		}
+
+		if (LandmarkKnifeChance > 0.0f && HasSurvivalLandmark && rng.Randf() < LandmarkKnifeChance)
+		{
+			Vector3 survivalCenter = GridToWorld(SurvivalLandmarkOrigin) + new Vector3(TileSize * 0.5f, 0.0f, TileSize * 0.5f);
+			float angle = rng.RandfRange(0.0f, Mathf.Tau);
+			float radius = rng.RandfRange(1.1f, 1.85f);
+			SpawnLooseKnife(survivalCenter + new Vector3(Mathf.Cos(angle) * radius, 0.04f, Mathf.Sin(angle) * radius), rng, ++spawnedCount);
+		}
+	}
+
+	private void SpawnLooseKnife(Vector3 localPos, RandomNumberGenerator rng, int index)
+	{
+		Node3D knife = KnifeScene.Instantiate<Node3D>();
+		knife.Name = $"WorldKnife_{index}";
+		knife.Position = localPos;
+		knife.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), Mathf.DegToRad(90.0f));
+		_tilesRoot.AddChild(knife);
+	}
+
 	// Scatters occasional food rations and water bottles through corridors, dead-ends, and crawlspaces.
 	private void SpawnWorldConsumables(Dictionary<Vector2I, DirMask> cells, RandomNumberGenerator rng)
 	{
@@ -998,8 +1069,28 @@ public partial class CatacombGenerator : Node3D
 			if (rng.Randf() >= chance)
 				continue;
 
-			bool pickWater = WaterConsumableScene != null && (FoodConsumableScene == null || rng.Randf() < 0.5f);
-			PackedScene scene = pickWater ? WaterConsumableScene : FoodConsumableScene;
+			float roll = rng.Randf();
+			PackedScene scene;
+			string prefix;
+			float restY;
+			if (BandageScene != null && (roll < 0.24f || (FoodConsumableScene == null && WaterConsumableScene == null)))
+			{
+				scene = BandageScene;
+				prefix = "WorldBandage";
+				restY = 0.06f;
+			}
+			else if (WaterConsumableScene != null && (FoodConsumableScene == null || roll < 0.62f))
+			{
+				scene = WaterConsumableScene;
+				prefix = "WorldWater";
+				restY = 0.14f;
+			}
+			else
+			{
+				scene = FoodConsumableScene;
+				prefix = "WorldFood";
+				restY = 0.09f;
+			}
 			if (scene == null)
 				continue;
 
@@ -1007,10 +1098,9 @@ public partial class CatacombGenerator : Node3D
 			Vector3 tileCenter = GridToWorld(cell);
 			float ox = rng.RandfRange(-spread, spread);
 			float oz = rng.RandfRange(-spread, spread);
-			float restY = pickWater ? 0.14f : 0.09f;
 
 			Node3D item = scene.Instantiate<Node3D>();
-			item.Name = pickWater ? $"WorldWater_{++spawnedCount}" : $"WorldFood_{++spawnedCount}";
+			item.Name = $"{prefix}_{++spawnedCount}";
 			item.Position = new Vector3(tileCenter.X + ox, restY, tileCenter.Z + oz);
 			item.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), 0.0f);
 			_tilesRoot.AddChild(item);
@@ -1087,8 +1177,12 @@ public partial class CatacombGenerator : Node3D
 
 	private void SpawnLandmarkNpcEntity()
 	{
-		Node3D npc = LandmarkNpcScene.Instantiate<Node3D>();
-		npc.Name = "LandmarkNoiseInvestigator";
+		PackedScene sceneToSpawn = (UseSurvivalNpc && SurvivalNpcScene != null) ? SurvivalNpcScene : LandmarkNpcScene;
+		if (sceneToSpawn == null)
+			return;
+
+		Node3D npc = sceneToSpawn.Instantiate<Node3D>();
+		npc.Name = npc is SurvivalInvestigator ? "LandmarkSurvivalInvestigator" : "LandmarkNoiseInvestigator";
 		Vector3 homePos = GetLandmarkCenterWorld() + new Vector3(0.0f, 0.1f, 0.0f);
 		npc.Position = homePos - GlobalPosition;
 		_tilesRoot.AddChild(npc);
@@ -1097,6 +1191,81 @@ public partial class CatacombGenerator : Node3D
 		{
 			investigator.Initialize(this, homePos);
 		}
+	}
+
+	// Picks a random walkable tile in the catacombs for AI patrol and scavenging routes.
+	// When includeCrawlspaces is true, low crawlspace tunnels are included so crouching/prone AI can forage them.
+	public Vector3 GetRandomWalkablePoint(Vector3 avoidNear, float minDistance = 0.0f, bool includeCrawlspaces = false)
+	{
+		if (_walkableGraph.Count == 0)
+			return avoidNear;
+
+		var preferred = new List<Vector3>();
+		var fallback = new List<Vector3>();
+		float minDistSq = minDistance * minDistance;
+
+		foreach (Vector2I cell in _walkableGraph.Keys)
+		{
+			if (!includeCrawlspaces && _crawlspaceCells.Contains(cell))
+				continue;
+
+			Vector3 worldPos = GlobalPosition + GridToWorld(cell);
+			fallback.Add(worldPos);
+			if (worldPos.DistanceSquaredTo(avoidNear) >= minDistSq)
+			{
+				preferred.Add(worldPos);
+			}
+		}
+
+		var pool = preferred.Count > 0 ? preferred : fallback;
+		if (pool.Count == 0)
+			return avoidNear;
+
+		var rng = new RandomNumberGenerator();
+		rng.Randomize();
+		return pool[rng.RandiRange(0, pool.Count - 1)];
+	}
+
+	// Picks a walkable corridor cell far away from threatWorld for fleeing NPCs.
+	public Vector3 GetFleePointAwayFrom(Vector3 fromWorld, Vector3 threatWorld, float minDistance = 10.0f, bool includeCrawlspaces = true)
+	{
+		if (_walkableGraph.Count == 0)
+			return fromWorld;
+
+		Vector3 awayDir = fromWorld - threatWorld;
+		awayDir.Y = 0.0f;
+		if (awayDir.LengthSquared() > 0.001f)
+			awayDir = awayDir.Normalized();
+
+		var scored = new List<(Vector3 Pos, float Score)>();
+		foreach (Vector2I cell in _walkableGraph.Keys)
+		{
+			if (!includeCrawlspaces && _crawlspaceCells.Contains(cell))
+				continue;
+
+			Vector3 worldPos = GlobalPosition + GridToWorld(cell);
+			float distThreat = worldPos.DistanceTo(threatWorld);
+			float distSelf = worldPos.DistanceTo(fromWorld);
+			if (distSelf < 2.5f)
+				continue;
+
+			Vector3 toCell = worldPos - fromWorld;
+			toCell.Y = 0.0f;
+			float dirBonus = (awayDir.LengthSquared() > 0.001f && toCell.LengthSquared() > 0.001f)
+				? toCell.Normalized().Dot(awayDir) * 6.0f
+				: 0.0f;
+			float score = distThreat + dirBonus + (distThreat >= minDistance ? 4.0f : 0.0f);
+			scored.Add((worldPos, score));
+		}
+
+		if (scored.Count == 0)
+			return fromWorld;
+
+		scored.Sort((a, b) => b.Score.CompareTo(a.Score));
+		int topCount = Mathf.Min(4, scored.Count);
+		var rng = new RandomNumberGenerator();
+		rng.Randomize();
+		return scored[rng.RandiRange(0, topCount - 1)].Pos;
 	}
 
 	public Vector3 GetLandmarkCenterWorld()
@@ -1121,7 +1290,7 @@ public partial class CatacombGenerator : Node3D
 	// Picks up to maxPoints nearby walkable corridor cells within maxTileSteps of centerWorld
 	// so the NPC can actively sweep adjacent hallways after reaching a disturbance.
 	// When preferredDir is non-zero, cells lying forward along that travel direction are prioritized first.
-	public List<Vector3> GetNearbySearchPoints(Vector3 centerWorld, int maxPoints, int maxTileSteps = 2, Vector3 preferredDir = default)
+	public List<Vector3> GetNearbySearchPoints(Vector3 centerWorld, int maxPoints, int maxTileSteps = 2, Vector3 preferredDir = default, bool includeCrawlspaces = false)
 	{
 		var results = new List<Vector3>();
 		if (_walkableGraph.Count == 0 || maxPoints <= 0)
@@ -1146,7 +1315,7 @@ public partial class CatacombGenerator : Node3D
 					continue;
 
 				Vector2I next = curr + d.Offset;
-				if (!_walkableGraph.ContainsKey(next) || visited.Contains(next) || _crawlspaceCells.Contains(next))
+				if (!_walkableGraph.ContainsKey(next) || visited.Contains(next) || (!includeCrawlspaces && _crawlspaceCells.Contains(next)))
 					continue;
 
 				visited.Add(next);
@@ -1205,10 +1374,12 @@ public partial class CatacombGenerator : Node3D
 
 	public bool IsCrawlspaceCell(Vector2I cell) => _crawlspaceCells.Contains(cell);
 
+	public bool IsCrawlspaceWorldPos(Vector3 worldPos) => _crawlspaceCells.Contains(WorldToGrid(worldPos));
+
 	// Shortest corridor waypoint path between two world positions using BFS over the generated tile graph.
-	// Prefers standing-height corridors over crawlspaces when a full-height route exists, and keeps
-	// turn-cell centers so NPCs never cut across inner 90-degree corners or doorway jambs.
-	public List<Vector3> FindCorridorPath(Vector3 fromWorld, Vector3 toWorld)
+	// When allowCrawlspaces is true, routes straight through crawlspaces for faster chases/scavenging;
+	// otherwise prefers standing-height corridors and falls back to crawlspaces if no standing route exists.
+	public List<Vector3> FindCorridorPath(Vector3 fromWorld, Vector3 toWorld, bool allowCrawlspaces = false)
 	{
 		var waypoints = new List<Vector3>();
 		if (_walkableGraph.Count == 0)
@@ -1227,8 +1398,13 @@ public partial class CatacombGenerator : Node3D
 			return waypoints;
 		}
 
-		// Try a standing-only route first; fall back to allowing crawlspaces only if no standing route exists
-		if (!RunCorridorBfs(startCell, goalCell, avoidCrawlspaces: true, out var cameFrom) &&
+		Dictionary<Vector2I, Vector2I> cameFrom;
+		if (allowCrawlspaces)
+		{
+			if (!RunCorridorBfs(startCell, goalCell, avoidCrawlspaces: false, out cameFrom))
+				return waypoints;
+		}
+		else if (!RunCorridorBfs(startCell, goalCell, avoidCrawlspaces: true, out cameFrom) &&
 			!RunCorridorBfs(startCell, goalCell, avoidCrawlspaces: false, out cameFrom))
 		{
 			return waypoints;
@@ -1380,10 +1556,13 @@ public partial class CatacombGenerator : Node3D
 		TinCanScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/tin_can.tscn");
 		FoodConsumableScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/food_ration.tscn");
 		WaterConsumableScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/water_bottle.tscn");
+		BandageScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/bandage.tscn");
 		OilLanternScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/oil_lantern.tscn");
 		BatteryScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/battery.tscn");
 		OilCanisterScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/oil_canister.tscn");
+		KnifeScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/knife.tscn");
 		LandmarkNpcScene ??= GD.Load<PackedScene>("res://Scenes/Entity/NPC/noise_investigator.tscn");
+		SurvivalNpcScene ??= GD.Load<PackedScene>("res://Scenes/Entity/NPC/survival_investigator.tscn");
 	}
 
 	// Modular GLB corridors are hollow single-sided shells, so force double-sided shadow casting

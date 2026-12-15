@@ -1,0 +1,68 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://Scenes/Entity/Items/ConsumableItem.cs" id="1_consumable"]
+[ext_resource type="Script" uid="uid://c7275u8t4thh" path="res://Scenes/Systems/Audio/PhysicsSoundEmitter.cs" id="2_snd"]
+[ext_resource type="AudioStream" uid="uid://bqt3rw05i1h6g" path="res://Assets/SoundAssets/TinCanFalling.ogg" id="3_sfx"]
+
+[sub_resource type="PhysicsMaterial" id="PhysicsMaterial_bandage"]
+friction = 0.72
+bounce = 0.08
+
+[sub_resource type="CylinderShape3D" id="CylinderShape3D_bandage"]
+height = 0.075
+radius = 0.042
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_gauze"]
+albedo_color = Color(0.84, 0.81, 0.75, 1)
+roughness = 0.94
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_roll"]
+material = SubResource("StandardMaterial3D_gauze")
+top_radius = 0.041
+bottom_radius = 0.041
+height = 0.074
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_strip"]
+albedo_color = Color(0.58, 0.16, 0.14, 1)
+roughness = 0.85
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_strip"]
+material = SubResource("StandardMaterial3D_strip")
+top_radius = 0.0425
+bottom_radius = 0.0425
+height = 0.016
+
+[node name="Bandage" type="RigidBody3D"]
+mass = 0.12
+physics_material_override = SubResource("PhysicsMaterial_bandage")
+continuous_cd = true
+contact_monitor = true
+max_contacts_reported = 6
+script = ExtResource("1_consumable")
+Kind = 2
+DisplayName = "Bandage"
+RestoreAmount = 0.45
+UsesRemaining = 1
+ConsumeNoiseLoudness = 0.16
+ConsumeNoiseRange = 5.0
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+shape = SubResource("CylinderShape3D_bandage")
+
+[node name="RollMesh" type="MeshInstance3D" parent="."]
+mesh = SubResource("CylinderMesh_roll")
+
+[node name="TapeStripMesh" type="MeshInstance3D" parent="."]
+mesh = SubResource("CylinderMesh_strip")
+
+[node name="PhysicsSoundEmitter" type="Node" parent="."]
+script = ExtResource("2_snd")
+ImpactSound = ExtResource("3_sfx")
+MinImpactSpeed = 1.2
+MaxImpactSpeed = 8.0
+LoudnessMultiplier = 0.35
+MaxSoundRange = 8.0
+CooldownSeconds = 0.2
+PitchMin = 0.55
+PitchMax = 0.68
+VolumeDbOffset = -11.0

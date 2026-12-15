@@ -17,7 +17,16 @@ public partial class NoiseInvestigator : CharacterBody3D
 		SearchingMove,
 		InvestigatingLook,
 		Chasing,
+		Fleeing,
 		Returning
+	}
+
+	public enum NpcArchetype
+	{
+		Stalker,
+		Scavenger,
+		Timid,
+		Hunter
 	}
 
 	// Current background routine affecting baseline alertness (e.g. patrolling vs. scavenging)
@@ -28,6 +37,13 @@ public partial class NoiseInvestigator : CharacterBody3D
 		SearchingForSupplies,
 		Resting,
 		Hunting
+	}
+
+	public enum NpcStance
+	{
+		Standing,
+		Crouching,
+		Prone
 	}
 
 	private sealed class LightMemory
@@ -105,44 +121,87 @@ public partial class NoiseInvestigator : CharacterBody3D
 	[Export] public float FinalWaypointReachRadius = 0.55f; // Generous radius at final sound/light spots near walls
 	[Export] public float Gravity = 18.0f;
 
+	[ExportGroup("Stances (Crouch & Prone)")]
+	[Export] public float StandingHeight = 1.85f;
+	[Export] public float StandingRadius = 0.26f;
+	[Export] public float StandingHeadY = 1.56f;
+	[Export] public float StandingHandY = 1.18f;
+	[Export] public float CrouchHeight = 1.10f;
+	[Export] public float CrouchHeadY = 0.90f;
+	[Export] public float CrouchHandY = 0.68f;
+	[Export] public float CrouchSpeedMultiplier = 0.68f;
+	[Export] public float ProneHeight = 0.62f;
+	[Export] public float ProneRadius = 0.22f;
+	[Export] public float ProneHeadY = 0.42f;
+	[Export] public float ProneHandY = 0.36f;
+	[Export] public float ProneSpeedMultiplier = 0.46f;
+	[Export] public float StanceLerpSpeed = 7.5f;
+
 	[ExportGroup("Carried Lantern")]
 	[Export] public PackedScene CarriedLanternScene;
 	[Export] public float LanternHandleStiffness = 115.0f;
 	[Export] public float LanternHandleDamping = 14.0f;
 	[Export] public float LanternMaxSnapDistance = 1.25f;
 
+	[ExportGroup("Health, Combat & Fear")]
+	[Export] public NpcArchetype EnemyType = NpcArchetype.Stalker;
+	[Export] public float MaxHealth = 100.0f;
+	[Export] public float MeleeDamage = 24.0f;
+	[Export] public float MeleeAttackRange = 1.65f;
+	[Export] public float MeleeAttackCooldown = 1.15f;
+	[Export] public float FleeSpeed = 3.80f;
+	[Export(PropertyHint.Range, "0.0,1.0,0.02")] public float FearFleeThreshold = 0.55f;
+	[Export(PropertyHint.Range, "0.0,1.0,0.02")] public float FearAvoidInvestigateThreshold = 0.72f;
+	[Export] public float FearCalmDuration = 6.5f;
+	[Export] public float NpcThreatDetectRange = 9.0f;
+	[Export] public float FearTraumaDecayRate = 0.045f;
+
 	[ExportGroup("Footstep Acoustics")]
 	[Export] public AudioStream FootstepSound;
 	[Export] public float StrideDistance = 1.45f;
 
-	public NpcState CurrentState { get; private set; } = NpcState.Idle;
-	public bool HasLineOfSightToPlayer { get; private set; }
+	public NpcState CurrentState { get; protected set; } = NpcState.Idle;
+	public NpcStance CurrentStance { get; protected set; } = NpcStance.Standing;
+	public bool HasLineOfSightToPlayer { get; protected set; }
+	public float CurrentHealth { get; protected set; }
+	public float HealthNormalized => MaxHealth > 0.0f ? Mathf.Clamp(CurrentHealth / MaxHealth, 0.0f, 1.0f) : 0.0f;
+	public bool IsDead { get; protected set; }
+	public float Fear { get; protected set; }
+	public bool ShouldFleeFromThreats => Fear >= FearFleeThreshold;
+	public bool ShouldAvoidInvestigating => Fear >= FearAvoidInvestigateThreshold;
 	public float DetectionLevel => _detectionLevel;
 	public float Awareness => ComputeEffectiveAwareness();
 	public float Alertness => _alertness;
 	public float CombinedSenseMultiplier => Mathf.Clamp(Awareness * _alertness, 0.35f, 2.5f);
 
-	private static readonly Color LanternIdleColor = new(1.0f, 0.72f, 0.36f);
-	private static readonly Color LanternAlertColor = new(1.0f, 0.38f, 0.20f);
+	protected static readonly Color LanternIdleColor = new(1.0f, 0.72f, 0.36f);
+	protected static readonly Color LanternAlertColor = new(1.0f, 0.38f, 0.20f);
 
-	private CatacombGenerator _generator;
-	private Node3D _head;
-	private Node3D _lanternHandAnchor;
-	private Vector3 _lanternAnchorBaseLocalPos;
-	private OilLantern _carriedLantern;
-	private OmniLight3D _lanternLight;
-	private Player3d _player;
-	private Vector3 _homePosition;
+	protected CatacombGenerator _generator;
+	protected Node3D _head;
+	protected Node3D _lanternHandAnchor;
+	protected Vector3 _lanternAnchorBaseLocalPos;
+	private CollisionShape3D _collisionShape;
+	private CapsuleShape3D _capsuleShape;
+	private MeshInstance3D _torsoMesh;
+	private Vector3 _torsoBasePos = new(0.0f, 0.72f, 0.0f);
+	private Vector3 _headBaseLocalPos = new(0.0f, 1.56f, 0.0f);
+	private Vector3 _handStandingLocalPos = new(0.34f, 1.18f, -0.34f);
+	protected float _currentCapsuleHeight = 1.85f;
+	protected OilLantern _carriedLantern;
+	protected OmniLight3D _lanternLight;
+	protected Player3d _player;
+	protected Vector3 _homePosition;
 
-	private readonly List<Vector3> _path = new();
+	protected readonly List<Vector3> _path = new();
 	private readonly List<Light3D> _externalLights = new();
 	private readonly Queue<Vector3> _searchPoints = new();
 	private readonly Dictionary<ulong, LightMemory> _lightMemories = new();
-	private int _pathIndex;
-	private float _activeMoveSpeed;
-	private float _elapsedTime;
-	private float _lookTimer;
-	private float _lookClock;
+	protected int _pathIndex;
+	protected float _activeMoveSpeed;
+	protected float _elapsedTime;
+	protected float _lookTimer;
+	protected float _lookClock;
 	private float _retargetTimer;
 	private float _senseTimer;
 	private float _lightScanTimer;
@@ -155,16 +214,22 @@ public partial class NoiseInvestigator : CharacterBody3D
 	private Vector3 _currentInvestigatePos;
 	private ulong _investigatingLightId;
 	private float _stepDistanceAccum;
-	private bool _isLanternVisibleToPlayer;
-	private float _lanternBobPhase;
+	protected bool _isLanternVisibleToPlayer;
+	protected float _lanternBobPhase;
 	private float _chaseRepathTimer;
 	private float _stuckTimer;
 	private int _stuckRecoveryAttempts;
 	private Vector3 _lastProgressPos;
-	private Vector3 _activePathGoal;
-	private float _detectionLevel;
-	private float _alertness = 1.0f;
+	protected Vector3 _activePathGoal;
+	protected float _detectionLevel;
+	protected float _alertness = 1.0f;
 	private float _alertnessHoldTimer;
+	private float _meleeCooldownTimer;
+	private float _fearTrauma;
+	private float _fleeCalmTimer;
+	private float _fleeRepathTimer;
+	private Node3D _fleeThreat;
+	private Vector3 _lastThreatPos;
 
 	public void Initialize(CatacombGenerator generator, Vector3 homePosition)
 	{
@@ -197,11 +262,32 @@ public partial class NoiseInvestigator : CharacterBody3D
 	public override void _Ready()
 	{
 		_head = GetNodeOrNull<Node3D>("Head");
+		if (_head != null)
+			_headBaseLocalPos = _head.Position;
+
+		_torsoMesh = GetNodeOrNull<MeshInstance3D>("TorsoMesh");
+		if (_torsoMesh != null)
+			_torsoBasePos = _torsoMesh.Position;
+
+		_collisionShape = GetNodeOrNull<CollisionShape3D>("CollisionShape3D");
+		if (_collisionShape?.Shape is CapsuleShape3D sharedCapsule)
+		{
+			// Duplicate per instance so crouching/going prone never mutates other NPCs
+			_capsuleShape = (CapsuleShape3D)sharedCapsule.Duplicate();
+			_collisionShape.Shape = _capsuleShape;
+			_currentCapsuleHeight = _capsuleShape.Height;
+		}
+
 		_lanternHandAnchor = GetNodeOrNull<Node3D>("LanternHandAnchor");
 		if (_lanternHandAnchor != null)
+		{
+			_handStandingLocalPos = _lanternHandAnchor.Position;
 			_lanternAnchorBaseLocalPos = _lanternHandAnchor.Position;
+		}
 
 		_homePosition = _homePosition == Vector3.Zero ? GlobalPosition : _homePosition;
+		CurrentHealth = MaxHealth;
+		Fear = ComputeFear();
 		_activeMoveSpeed = WalkSpeed;
 		_lastProgressPos = GlobalPosition;
 		_alertness = Mathf.Clamp(GetActivityBaseAlertness(), MinAlertness, MaxAlertness);
@@ -229,8 +315,8 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	private void OnSoundEmitted(AcousticEvent soundEvent)
 	{
-		// Don't react to our own footsteps, active chases, or while prioritizing a post-LOS directional search
-		if (soundEvent.Source == this || AcousticSystem.Instance == null || CurrentState == NpcState.Chasing || IsInPostLosPriorityWindow())
+		// Don't react to our own footsteps, active chases/fleeing, fear avoidance, or post-LOS directional search
+		if (IsDead || soundEvent.Source == this || AcousticSystem.Instance == null || CurrentState == NpcState.Chasing || CurrentState == NpcState.Fleeing || ShouldAvoidInvestigating || IsInPostLosPriorityWindow())
 			return;
 
 		// Evaluate from ear height using the same wall-thickness and corridor-bounce rules
@@ -265,6 +351,9 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	public override void _PhysicsProcess(double delta)
 	{
+		if (IsDead)
+			return;
+
 		float dt = (float)delta;
 		_elapsedTime += dt;
 		_lookClock += dt;
@@ -272,13 +361,26 @@ public partial class NoiseInvestigator : CharacterBody3D
 		if (_retargetTimer > 0.0f)
 			_retargetTimer = Mathf.Max(0.0f, _retargetTimer - dt);
 
+		if (_meleeCooldownTimer > 0.0f)
+			_meleeCooldownTimer = Mathf.Max(0.0f, _meleeCooldownTimer - dt);
+
 		if (_losMemoryTimer > 0.0f)
 			_losMemoryTimer = Mathf.Max(0.0f, _losMemoryTimer - dt);
 
 		if (_postLosPriorityTimer > 0.0f)
 			_postLosPriorityTimer = Mathf.Max(0.0f, _postLosPriorityTimer - dt);
 
+		UpdateFear(dt);
 		UpdateAlertness(dt);
+
+		// If fear rises above the investigation avoidance threshold, abort active investigations
+		if (ShouldAvoidInvestigating && (CurrentState == NpcState.InvestigatingMove || CurrentState == NpcState.SearchingMove || CurrentState == NpcState.InvestigatingLook))
+		{
+			_searchPoints.Clear();
+			_isPostLosSearch = false;
+			_postLosPriorityTimer = 0.0f;
+			OnSearchComplete();
+		}
 
 		// Periodically run vision and external-light checks rather than raycasting every physics tick
 		_senseTimer -= dt;
@@ -287,6 +389,8 @@ public partial class NoiseInvestigator : CharacterBody3D
 			_senseTimer = SenseCheckInterval;
 			UpdateVisionAndLightSenses();
 		}
+
+		UpdateStance(dt);
 
 		Vector3 vel = Velocity;
 		if (!IsOnFloor())
@@ -299,13 +403,15 @@ public partial class NoiseInvestigator : CharacterBody3D
 		switch (CurrentState)
 		{
 			case NpcState.Idle:
-				vel.X = Mathf.Lerp(vel.X, 0.0f, 8.0f * dt);
-				vel.Z = Mathf.Lerp(vel.Z, 0.0f, 8.0f * dt);
-				SweepHead(dt, speed: 0.7f * sweepScale, maxAngleDeg: Mathf.Clamp(34.0f * sweepScale, 24.0f, 54.0f));
+				HandleIdleState(dt, ref vel, sweepScale);
 				break;
 
 			case NpcState.Chasing:
 				UpdateChaseMovement(dt, ref vel);
+				break;
+
+			case NpcState.Fleeing:
+				UpdateFleeMovement(dt, ref vel);
 				break;
 
 			case NpcState.InvestigatingMove:
@@ -342,18 +448,13 @@ public partial class NoiseInvestigator : CharacterBody3D
 					{
 						_isPostLosSearch = false;
 						_postLosPriorityTimer = 0.0f;
-						_activeMoveSpeed = WalkSpeed;
-						SetPathTo(_homePosition);
-						CurrentState = NpcState.Returning;
+						OnSearchComplete();
 					}
 				}
 				break;
 
 			case NpcState.Returning:
-				FollowPath(dt, ref vel, onArrived: () =>
-				{
-					CurrentState = NpcState.Idle;
-				});
+				FollowPath(dt, ref vel, onArrived: OnReturnedHome);
 				CenterHead(dt);
 				break;
 		}
@@ -365,7 +466,35 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 		UpdateStuckRecovery(dt);
 		UpdateFootsteps(dt);
+		OnAfterPhysicsTick(dt);
 	}
+
+	protected virtual void HandleIdleState(float dt, ref Vector3 vel, float sweepScale)
+	{
+		vel.X = Mathf.Lerp(vel.X, 0.0f, 8.0f * dt);
+		vel.Z = Mathf.Lerp(vel.Z, 0.0f, 8.0f * dt);
+		SweepHead(dt, speed: 0.7f * sweepScale, maxAngleDeg: Mathf.Clamp(34.0f * sweepScale, 24.0f, 54.0f));
+	}
+
+	protected virtual void OnSearchComplete()
+	{
+		_activeMoveSpeed = WalkSpeed;
+		SetPathTo(_homePosition);
+		CurrentState = NpcState.Returning;
+	}
+
+	protected virtual void OnReturnedHome()
+	{
+		CurrentState = NpcState.Idle;
+	}
+
+	protected virtual void OnDisturbanceStarted() { }
+
+	protected virtual void OnAfterPhysicsTick(float dt) { }
+
+	protected virtual bool IsRoutineMoving() => false;
+
+	protected virtual void OnRoutineStuck() { }
 
 	private void UpdateVisionAndLightSenses()
 	{
@@ -400,30 +529,45 @@ public partial class NoiseInvestigator : CharacterBody3D
 				_alertness = MaxAlertness;
 				_alertnessHoldTimer = AlertnessHoldDuration;
 
+				if (ShouldFleeFromThreats)
+				{
+					StartFleeingFrom(_player);
+					return;
+				}
+
 				if (CurrentState != NpcState.Chasing && DebugPrintSenses)
 				{
-					GD.Print($"[NoiseInvestigator] Spotted player (exposure={exposure:F2}, light={illumination:F2}, vis={visibilityScore:F2}, aware={Awareness:F2}, alert={_alertness:F2}).");
+					GD.Print($"[NoiseInvestigator] Spotted player (exposure={exposure:F2}, light={illumination:F2}, vis={visibilityScore:F2}, aware={Awareness:F2}, alert={_alertness:F2}, fear={Fear:F2}).");
 				}
 
 				_searchPoints.Clear();
 				_investigatingLightId = 0;
 				CurrentState = NpcState.Chasing;
 				_activeMoveSpeed = ChaseSpeed;
+				OnDisturbanceStarted();
 				return;
 			}
 
 			HasLineOfSightToPlayer = false;
 
-			// Partial glimpse in the dark: investigate the movement/shadow cautiously before committing to a chase
-			if (_detectionLevel >= SuspicionInvestigateThreshold && CurrentState != NpcState.Chasing && _retargetTimer <= 0.0f && !IsInPostLosPriorityWindow())
+			// Partial glimpse in the dark: flee if fearful, otherwise investigate cautiously if fear allows
+			if (_detectionLevel >= SuspicionInvestigateThreshold && CurrentState != NpcState.Chasing && CurrentState != NpcState.Fleeing && _retargetTimer <= 0.0f && !IsInPostLosPriorityWindow())
 			{
-				AddAlertness(AlertnessGainOnSightGlimpse);
-				if (DebugPrintSenses)
+				if (ShouldFleeFromThreats)
 				{
-					GD.Print($"[NoiseInvestigator] Suspicious glimpse of player (detect={_detectionLevel:F2}, exposure={exposure:F2}, light={illumination:F2}, aware={Awareness:F2}, alert={_alertness:F2}).");
+					StartFleeingFrom(_player);
+					return;
 				}
-				_retargetTimer = RetargetCooldown / Mathf.Clamp(senseMult, 0.55f, 1.85f);
-				StartInvestigating(_lastKnownPlayerPos, WalkSpeed);
+				if (!ShouldAvoidInvestigating)
+				{
+					AddAlertness(AlertnessGainOnSightGlimpse);
+					if (DebugPrintSenses)
+					{
+						GD.Print($"[NoiseInvestigator] Suspicious glimpse of player (detect={_detectionLevel:F2}, exposure={exposure:F2}, light={illumination:F2}, aware={Awareness:F2}, alert={_alertness:F2}).");
+					}
+					_retargetTimer = RetargetCooldown / Mathf.Clamp(senseMult, 0.55f, 1.85f);
+					StartInvestigating(_lastKnownPlayerPos, WalkSpeed);
+				}
 			}
 		}
 		else
@@ -433,9 +577,27 @@ public partial class NoiseInvestigator : CharacterBody3D
 			_detectionLevel = Mathf.Max(0.0f, _detectionLevel - effectiveDecay * SenseCheckInterval);
 		}
 
-		// If we were chasing and lost sight of the player, prioritize searching in the direction they were heading
+		// Check for other visible NPCs when fearful so terrified enemies also flee from other NPCs
+		if (ShouldFleeFromThreats)
+		{
+			NoiseInvestigator nearbyNpc = FindNearestVisibleNpcThreat();
+			if (nearbyNpc != null)
+			{
+				StartFleeingFrom(nearbyNpc);
+				return;
+			}
+		}
+
+		// If we were chasing and lost sight of the player, prioritize searching unless fear suppresses investigating
 		if (CurrentState == NpcState.Chasing && _losMemoryTimer <= 0.0f)
 		{
+			if (ShouldAvoidInvestigating)
+			{
+				_detectionLevel = Mathf.Min(_detectionLevel, 0.35f);
+				OnSearchComplete();
+				return;
+			}
+
 			if (_lastKnownPlayerMoveDir.LengthSquared() < 0.01f)
 			{
 				Vector3 fallbackDir = _lastKnownPlayerPos - GlobalPosition;
@@ -454,8 +616,8 @@ public partial class NoiseInvestigator : CharacterBody3D
 			return;
 		}
 
-		// 2. If we aren't chasing or locked onto a post-LOS directional pursuit, scan for external light sources
-		if (CurrentState != NpcState.Chasing && !IsInPostLosPriorityWindow())
+		// 2. If we aren't chasing, fleeing, avoiding investigations, or locked onto a post-LOS pursuit, scan for external lights
+		if (CurrentState != NpcState.Chasing && CurrentState != NpcState.Fleeing && !ShouldAvoidInvestigating && !IsInPostLosPriorityWindow())
 		{
 			CheckExternalLights();
 		}
@@ -463,6 +625,20 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	private void UpdateChaseMovement(float dt, ref Vector3 vel)
 	{
+		if (_player != null && IsInstanceValid(_player) && _player.Health != null && _player.Health.IsDead)
+		{
+			HasLineOfSightToPlayer = false;
+			_detectionLevel = 0.0f;
+			OnSearchComplete();
+			return;
+		}
+
+		if (ShouldFleeFromThreats && _player != null && IsInstanceValid(_player))
+		{
+			StartFleeingFrom(_player);
+			return;
+		}
+
 		Vector3 targetPos = HasLineOfSightToPlayer && _player != null && IsInstanceValid(_player)
 			? _player.GlobalPosition
 			: _lastKnownPlayerPos;
@@ -470,6 +646,11 @@ public partial class NoiseInvestigator : CharacterBody3D
 		Vector3 toTarget = targetPos - GlobalPosition;
 		toTarget.Y = 0.0f;
 		float dist = toTarget.Length();
+
+		if (_player != null && IsInstanceValid(_player) && (_player.Health == null || !_player.Health.IsDead) && dist <= MeleeAttackRange && HasLineOfSightToPlayer)
+		{
+			TryMeleeAttack(_player);
+		}
 
 		if (dist <= StopDistanceFromPlayer)
 		{
@@ -491,8 +672,9 @@ public partial class NoiseInvestigator : CharacterBody3D
 		{
 			Vector3 desiredDir = toTarget / dist;
 			Vector3 steeredDir = ComputeSteeredMoveDir(desiredDir);
-			vel.X = Mathf.Lerp(vel.X, steeredDir.X * ChaseSpeed, 10.0f * dt);
-			vel.Z = Mathf.Lerp(vel.Z, steeredDir.Z * ChaseSpeed, 10.0f * dt);
+			float effectiveChaseSpeed = ChaseSpeed * GetStanceSpeedMultiplier();
+			vel.X = Mathf.Lerp(vel.X, steeredDir.X * effectiveChaseSpeed, 10.0f * dt);
+			vel.Z = Mathf.Lerp(vel.Z, steeredDir.Z * effectiveChaseSpeed, 10.0f * dt);
 
 			float targetYaw = Mathf.Atan2(-steeredDir.X, -steeredDir.Z);
 			Rotation = new Vector3(0.0f, Mathf.LerpAngle(Rotation.Y, targetYaw, TurnSpeed * 1.4f * dt), 0.0f);
@@ -522,7 +704,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 		exposure = 0.0f;
 		illumination = AmbientVisibilityFloor;
 
-		if (_player == null || !IsInstanceValid(_player) || _player.IsNoclip)
+		if (_player == null || !IsInstanceValid(_player) || _player.IsNoclip || (_player.Health != null && _player.Health.IsDead))
 			return 0.0f;
 
 		float rangeScale = Mathf.Clamp(Mathf.Pow(CombinedSenseMultiplier, 0.30f), 0.72f, 1.30f);
@@ -596,20 +778,26 @@ public partial class NoiseInvestigator : CharacterBody3D
 		return Mathf.Clamp(exposed, 0.0f, 1.0f);
 	}
 
-	private float ComputePlayerIllumination(Vector3 samplePos)
+	protected virtual float ComputeOwnLightIllumination(Vector3 samplePos)
 	{
-		float lightLevel = AmbientVisibilityFloor;
-
-		// 1. Check if the NPC's own carried oil lantern illuminates the player
 		if (_lanternLight != null && IsInstanceValid(_lanternLight) && _lanternLight.IsVisibleInTree() && _lanternLight.LightEnergy > 0.05f)
 		{
 			float lanternDist = _lanternLight.GlobalPosition.DistanceTo(samplePos);
 			if (lanternDist <= _lanternLight.OmniRange && HasClearWorldRay(_lanternLight.GlobalPosition, samplePos, _carriedLantern))
 			{
 				float falloff = 1.0f - (lanternDist / Mathf.Max(_lanternLight.OmniRange, 0.1f));
-				lightLevel += falloff * falloff * Mathf.Clamp(_lanternLight.LightEnergy * 0.72f, 0.1f, 1.0f);
+				return falloff * falloff * Mathf.Clamp(_lanternLight.LightEnergy * 0.72f, 0.1f, 1.0f);
 			}
 		}
+		return 0.0f;
+	}
+
+	private float ComputePlayerIllumination(Vector3 samplePos)
+	{
+		float lightLevel = AmbientVisibilityFloor;
+
+		// 1. Check if the NPC's own carried light illuminates the player
+		lightLevel += ComputeOwnLightIllumination(samplePos);
 
 		// 2. Check all external lights (player's flashlight, dropped flashlights, ambient lamps)
 		for (int i = 0; i < _externalLights.Count; i++)
@@ -646,7 +834,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 		return Mathf.Clamp(lightLevel, AmbientVisibilityFloor, 1.0f);
 	}
 
-	private float EvaluateSpotContribution(SpotLight3D spot, Vector3 point, CollisionObject3D lightOwnerBody)
+	protected float EvaluateSpotContribution(SpotLight3D spot, Vector3 point, CollisionObject3D lightOwnerBody)
 	{
 		Vector3 lightPos = spot.GlobalPosition;
 		Vector3 toPoint = point - lightPos;
@@ -693,8 +881,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	private void CheckExternalLights()
 	{
-
-		if (_externalLights.Count == 0)
+		if (_externalLights.Count == 0 || ShouldAvoidInvestigating)
 			return;
 
 		Vector3 eyePos = GetEyePosition();
@@ -892,7 +1079,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 		return true;
 	}
 
-	private bool CanSeePoint(
+	protected bool CanSeePoint(
 		Vector3 eyePos,
 		Vector3 eyeForward,
 		Vector3 targetPoint,
@@ -952,7 +1139,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 		return false;
 	}
 
-	private bool HasClearWorldRay(Vector3 from, Vector3 to, CollisionObject3D extraExclude = null)
+	protected bool HasClearWorldRay(Vector3 from, Vector3 to, CollisionObject3D extraExclude = null)
 	{
 		var spaceState = GetWorld3D()?.DirectSpaceState;
 		if (spaceState == null)
@@ -1032,12 +1219,12 @@ public partial class NoiseInvestigator : CharacterBody3D
 		return null;
 	}
 
-	private Vector3 GetEyePosition()
+	protected Vector3 GetEyePosition()
 	{
 		return _head != null ? _head.GlobalPosition : GlobalPosition + Vector3.Up * 1.56f;
 	}
 
-	private Vector3 GetEyeForward()
+	protected Vector3 GetEyeForward()
 	{
 		return _head != null
 			? -_head.GlobalTransform.Basis.Z.Normalized()
@@ -1091,6 +1278,285 @@ public partial class NoiseInvestigator : CharacterBody3D
 		_searchPoints.Clear();
 		SetPathTo(worldPos);
 		CurrentState = NpcState.InvestigatingMove;
+		OnDisturbanceStarted();
+	}
+
+	protected virtual Knife GetEquippedKnife() => null;
+
+	public virtual void HealInjury(float injuryRecovery, float healthFraction)
+	{
+		if (IsDead)
+			return;
+
+		if (injuryRecovery > 0.0f)
+			Injury = Mathf.Clamp(Injury - injuryRecovery, 0.0f, 1.0f);
+
+		if (healthFraction > 0.0f)
+			CurrentHealth = Mathf.Min(MaxHealth, CurrentHealth + MaxHealth * healthFraction);
+
+		Fear = ComputeFear();
+	}
+
+	public virtual void TakeDamage(float amount, Node3D attacker = null, bool isKnifeAttack = false, float injuryDelta = 0.2f)
+	{
+		if (IsDead || amount <= 0.0f)
+			return;
+
+		CurrentHealth = Mathf.Max(0.0f, CurrentHealth - amount);
+		float healthInjury = (1.0f - HealthNormalized) * 0.45f;
+		Injury = Mathf.Clamp(Mathf.Max(Injury + injuryDelta, healthInjury), 0.0f, 1.0f);
+		_fearTrauma = Mathf.Clamp(_fearTrauma + (isKnifeAttack ? 0.34f : 0.20f), 0.0f, 0.85f);
+		Fear = ComputeFear();
+		AddAlertness(0.45f);
+
+		if (DebugPrintSenses)
+		{
+			GD.Print($"[{Name}] Took {amount:F1} dmg (hp={CurrentHealth:F1}/{MaxHealth:F1}, injury={Injury:F2}, fear={Fear:F2}, knife={isKnifeAttack}).");
+		}
+
+		if (CurrentHealth <= 0.0f)
+		{
+			IsDead = true;
+			OnDefeated();
+			return;
+		}
+
+		if (attacker != null && IsInstanceValid(attacker))
+		{
+			if (ShouldFleeFromThreats)
+			{
+				StartFleeingFrom(attacker);
+			}
+			else if (attacker is Player3d playerAttacker && CurrentState != NpcState.Chasing)
+			{
+				_lastKnownPlayerPos = playerAttacker.GlobalPosition;
+				_losMemoryTimer = LosMemorySeconds;
+				_searchPoints.Clear();
+				CurrentState = NpcState.Chasing;
+				_activeMoveSpeed = ChaseSpeed;
+				OnDisturbanceStarted();
+			}
+			else if (attacker is NoiseInvestigator npcAttacker && !npcAttacker.IsDead && GlobalPosition.DistanceTo(npcAttacker.GlobalPosition) <= MeleeAttackRange + 0.35f)
+			{
+				TryMeleeAttack(npcAttacker);
+			}
+		}
+	}
+
+	protected virtual void OnDefeated()
+	{
+		if (_carriedLantern != null && IsInstanceValid(_carriedLantern))
+		{
+			Node worldRoot = GetTree()?.CurrentScene;
+			if (worldRoot != null && _carriedLantern.GetParent() == this)
+			{
+				Transform3D worldXform = _carriedLantern.GlobalTransform;
+				RemoveChild(_carriedLantern);
+				_carriedLantern.TopLevel = false;
+				worldRoot.AddChild(_carriedLantern);
+				_carriedLantern.GlobalTransform = worldXform;
+				_carriedLantern.RemoveCollisionExceptionWith(this);
+			}
+			_carriedLantern = null;
+			_lanternLight = null;
+		}
+
+		SetPhysicsProcess(false);
+		Visible = false;
+		QueueFree();
+	}
+
+	protected bool TryMeleeAttack(Node3D target)
+	{
+		if (IsDead || _meleeCooldownTimer > 0.0f || target == null || !IsInstanceValid(target))
+			return false;
+
+		Knife knife = GetEquippedKnife();
+		if (knife != null && IsInstanceValid(knife))
+		{
+			knife.ApplyAttackByNpc(this, target);
+			_meleeCooldownTimer = Mathf.Max(MeleeAttackCooldown * 0.85f, knife.AttackCooldown);
+			return true;
+		}
+
+		if (target is Player3d playerTarget)
+		{
+			playerTarget.Health?.TakeDamage(MeleeDamage, this, Name);
+			_meleeCooldownTimer = MeleeAttackCooldown;
+			return true;
+		}
+
+		if (target is NoiseInvestigator otherNpc && !otherNpc.IsDead)
+		{
+			otherNpc.TakeDamage(MeleeDamage * 0.75f, this, isKnifeAttack: false, injuryDelta: 0.16f);
+			_meleeCooldownTimer = MeleeAttackCooldown;
+			return true;
+		}
+
+		return false;
+	}
+
+	private float GetArchetypeBaseFear()
+	{
+		return EnemyType switch
+		{
+			NpcArchetype.Timid => 0.42f,
+			NpcArchetype.Scavenger => 0.24f,
+			NpcArchetype.Hunter => 0.02f,
+			_ => 0.10f // Stalker
+		};
+	}
+
+	protected float ComputeFear()
+	{
+		float archetypeBase = GetArchetypeBaseFear();
+		float missingHealthFear = (1.0f - HealthNormalized) * 0.45f;
+		float injuryFear = Mathf.Clamp(Injury, 0.0f, 1.0f) * 0.30f;
+		float needsFear = Mathf.Clamp(Hunger, 0.0f, 1.0f) * 0.14f
+			+ Mathf.Clamp(Thirst, 0.0f, 1.0f) * 0.14f
+			+ Mathf.Clamp(Fatigue, 0.0f, 1.0f) * 0.16f;
+		return Mathf.Clamp(archetypeBase + missingHealthFear + injuryFear + needsFear + _fearTrauma, 0.0f, 1.0f);
+	}
+
+	private void UpdateFear(float dt)
+	{
+		if (_fearTrauma > 0.0f)
+		{
+			_fearTrauma = Mathf.Max(0.0f, _fearTrauma - FearTraumaDecayRate * dt);
+		}
+		Fear = ComputeFear();
+	}
+
+	protected void StartFleeingFrom(Node3D threat)
+	{
+		if (threat == null || !IsInstanceValid(threat))
+			return;
+
+		if (CurrentState == NpcState.Fleeing && _fleeThreat == threat)
+		{
+			_lastThreatPos = threat.GlobalPosition;
+			_fleeCalmTimer = FearCalmDuration;
+			return;
+		}
+
+		_fleeThreat = threat;
+		_lastThreatPos = threat.GlobalPosition;
+		_fleeCalmTimer = FearCalmDuration;
+		_fleeRepathTimer = 1.25f;
+		_searchPoints.Clear();
+		_investigatingLightId = 0;
+		_isPostLosSearch = false;
+		_postLosPriorityTimer = 0.0f;
+
+		CurrentState = NpcState.Fleeing;
+		_activeMoveSpeed = FleeSpeed;
+		PickFleeDestination();
+		OnDisturbanceStarted();
+	}
+
+	private void PickFleeDestination()
+	{
+		Vector3 threatPos = _fleeThreat != null && IsInstanceValid(_fleeThreat)
+			? _fleeThreat.GlobalPosition
+			: _lastThreatPos;
+
+		Vector3 fleeGoal;
+		if (_generator != null)
+		{
+			fleeGoal = _generator.GetFleePointAwayFrom(GlobalPosition, threatPos);
+		}
+		else
+		{
+			Vector3 away = GlobalPosition - threatPos;
+			away.Y = 0.0f;
+			away = away.LengthSquared() > 0.01f ? away.Normalized() : -GlobalTransform.Basis.Z;
+			fleeGoal = GlobalPosition + away * 10.0f;
+		}
+
+		_activeMoveSpeed = FleeSpeed;
+		SetPathTo(fleeGoal);
+	}
+
+	private void UpdateFleeMovement(float dt, ref Vector3 vel)
+	{
+		bool threatValid = _fleeThreat != null && IsInstanceValid(_fleeThreat)
+			&& !(_fleeThreat is Player3d fp && fp.Health != null && fp.Health.IsDead)
+			&& !(_fleeThreat is NoiseInvestigator fn && fn.IsDead);
+		if (threatValid)
+		{
+			_lastThreatPos = _fleeThreat.GlobalPosition;
+		}
+
+		float distToThreat = GlobalPosition.DistanceTo(_lastThreatPos);
+		bool threatStillClose = threatValid && distToThreat < NpcThreatDetectRange * 1.35f;
+
+		if (threatStillClose)
+		{
+			_fleeCalmTimer = FearCalmDuration;
+		}
+		else
+		{
+			_fleeCalmTimer -= dt;
+			if (_fleeCalmTimer <= 0.0f || !ShouldFleeFromThreats)
+			{
+				_fleeThreat = null;
+				OnSearchComplete();
+				return;
+			}
+		}
+
+		_fleeRepathTimer -= dt;
+		if (_fleeRepathTimer <= 0.0f && threatStillClose)
+		{
+			_fleeRepathTimer = 1.25f;
+			PickFleeDestination();
+		}
+
+		_activeMoveSpeed = FleeSpeed;
+		FollowPath(dt, ref vel, onArrived: () =>
+		{
+			if (threatStillClose)
+				PickFleeDestination();
+		});
+		CenterHead(dt);
+	}
+
+	private NoiseInvestigator FindNearestVisibleNpcThreat()
+	{
+		Node root = GetTree()?.CurrentScene;
+		if (root == null)
+			return null;
+
+		Vector3 eyePos = GetEyePosition();
+		Vector3 eyeForward = GetEyeForward();
+		NoiseInvestigator closest = null;
+		float closestDistSq = NpcThreatDetectRange * NpcThreatDetectRange;
+
+		FindNpcThreatRecursive(root, eyePos, eyeForward, ref closest, ref closestDistSq);
+		return closest;
+	}
+
+	private void FindNpcThreatRecursive(Node node, Vector3 eyePos, Vector3 eyeForward, ref NoiseInvestigator closest, ref float closestDistSq)
+	{
+		if (node is NoiseInvestigator other && other != this && !other.IsDead)
+		{
+			float distSq = GlobalPosition.DistanceSquaredTo(other.GlobalPosition);
+			if (distSq < closestDistSq)
+			{
+				Vector3 targetPos = other.GlobalPosition + Vector3.Up * 1.0f;
+				if (CanSeePoint(eyePos, eyeForward, targetPos, NpcThreatDetectRange, VisionHalfAngleDeg + 20.0f, allowClosePeripheral: true, targetBody: other))
+				{
+					closestDistSq = distSq;
+					closest = other;
+				}
+			}
+		}
+
+		int count = node.GetChildCount();
+		for (int i = 0; i < count; i++)
+		{
+			FindNpcThreatRecursive(node.GetChild(i), eyePos, eyeForward, ref closest, ref closestDistSq);
+		}
 	}
 
 	// Awareness combines an NPC's innate training/baseline with its current physical needs:
@@ -1177,7 +1643,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 				? SearchRadiusSteps + 1
 				: (thoroughness <= 0.65f ? Mathf.Max(1, SearchRadiusSteps - 1) : SearchRadiusSteps);
 			Vector3 preferredDir = _isPostLosSearch ? _lastKnownPlayerMoveDir : Vector3.Zero;
-			List<Vector3> nearby = _generator.GetNearbySearchPoints(_currentInvestigatePos, effectiveSpots, effectiveSteps, preferredDir);
+			List<Vector3> nearby = _generator.GetNearbySearchPoints(_currentInvestigatePos, effectiveSpots, effectiveSteps, preferredDir, includeCrawlspaces: true);
 			for (int i = 0; i < nearby.Count; i++)
 			{
 				_searchPoints.Enqueue(nearby[i]);
@@ -1203,7 +1669,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 			_investigatingLightId = 0;
 	}
 
-	private void SetPathTo(Vector3 targetWorldPos, bool prependCellCenter = false)
+	protected void SetPathTo(Vector3 targetWorldPos, bool prependCellCenter = false)
 	{
 		_path.Clear();
 		_pathIndex = 0;
@@ -1216,7 +1682,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 		if (_generator != null)
 		{
-			List<Vector3> corridorPath = _generator.FindCorridorPath(GlobalPosition, targetWorldPos);
+			List<Vector3> corridorPath = _generator.FindCorridorPath(GlobalPosition, targetWorldPos, allowCrawlspaces: ShouldAllowCrawlspacesInPath());
 			if (prependCellCenter)
 			{
 				Vector3 cellCenter = _generator.GetCellCenterWorld(GlobalPosition);
@@ -1235,7 +1701,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 		_path.Add(targetWorldPos);
 	}
 
-	private void FollowPath(float dt, ref Vector3 vel, Action onArrived)
+	protected void FollowPath(float dt, ref Vector3 vel, Action onArrived)
 	{
 		if (_pathIndex >= _path.Count)
 		{
@@ -1272,8 +1738,9 @@ public partial class NoiseInvestigator : CharacterBody3D
 		{
 			Vector3 desiredDir = toTarget.Normalized();
 			Vector3 steeredDir = ComputeSteeredMoveDir(desiredDir);
-			vel.X = Mathf.Lerp(vel.X, steeredDir.X * _activeMoveSpeed, 11.0f * dt);
-			vel.Z = Mathf.Lerp(vel.Z, steeredDir.Z * _activeMoveSpeed, 11.0f * dt);
+			float effectiveSpeed = _activeMoveSpeed * GetStanceSpeedMultiplier();
+			vel.X = Mathf.Lerp(vel.X, steeredDir.X * effectiveSpeed, 11.0f * dt);
+			vel.Z = Mathf.Lerp(vel.Z, steeredDir.Z * effectiveSpeed, 11.0f * dt);
 
 			// Rotate smoothly to face our travel direction (-Z forward)
 			float targetYaw = Mathf.Atan2(-steeredDir.X, -steeredDir.Z);
@@ -1281,11 +1748,198 @@ public partial class NoiseInvestigator : CharacterBody3D
 		}
 	}
 
+	protected virtual bool ShouldAllowCrawlspacesInPath()
+	{
+		return CurrentState == NpcState.Chasing
+			|| CurrentState == NpcState.Fleeing
+			|| CurrentState == NpcState.InvestigatingMove
+			|| CurrentState == NpcState.SearchingMove
+			|| CurrentState == NpcState.InvestigatingLook;
+	}
+
+	protected virtual NpcStance GetRoutineDesiredStance() => NpcStance.Standing;
+
+	protected float GetStanceSpeedMultiplier() => CurrentStance switch
+	{
+		NpcStance.Prone => ProneSpeedMultiplier,
+		NpcStance.Crouching => CrouchSpeedMultiplier,
+		_ => 1.0f
+	};
+
+	private float GetStanceProbeHeight() => Mathf.Clamp(_currentCapsuleHeight * 0.50f, 0.26f, 0.85f);
+
+	// Dynamically transitions between Standing, Crouching, and Prone based on physical ceiling clearance,
+	// upcoming crawlspace tiles, tactical chasing (following a crouching/prone player), and searching.
+	private void UpdateStance(float dt)
+	{
+		NpcStance desired = DetermineDesiredStance();
+		float overheadClearance = ProbeCeilingClearance(GlobalPosition);
+
+		// Never rise into a low ceiling or crawlspace arch
+		NpcStance resolved = desired;
+		if (desired == NpcStance.Standing && overheadClearance < StandingHeight + 0.10f)
+		{
+			resolved = overheadClearance < CrouchHeight + 0.12f ? NpcStance.Prone : NpcStance.Crouching;
+		}
+		else if (desired == NpcStance.Crouching && overheadClearance < CrouchHeight + 0.12f)
+		{
+			resolved = NpcStance.Prone;
+		}
+
+		CurrentStance = resolved;
+
+		float targetHeight = CurrentStance switch
+		{
+			NpcStance.Prone => ProneHeight,
+			NpcStance.Crouching => CrouchHeight,
+			_ => StandingHeight
+		};
+		float targetRadius = CurrentStance == NpcStance.Prone ? ProneRadius : StandingRadius;
+		float t = Mathf.Clamp(StanceLerpSpeed * dt, 0.0f, 1.0f);
+
+		if (_capsuleShape != null && _collisionShape != null)
+		{
+			_capsuleShape.Radius = Mathf.Lerp(_capsuleShape.Radius, targetRadius, t);
+			float minAllowedHeight = _capsuleShape.Radius * 2.0f + 0.02f;
+			_capsuleShape.Height = Mathf.Max(minAllowedHeight, Mathf.Lerp(_capsuleShape.Height, targetHeight, t));
+			_currentCapsuleHeight = _capsuleShape.Height;
+			_collisionShape.Position = new Vector3(0.0f, _capsuleShape.Height * 0.5f, 0.0f);
+		}
+		else
+		{
+			_currentCapsuleHeight = Mathf.Lerp(_currentCapsuleHeight, targetHeight, t);
+		}
+
+		if (_torsoMesh != null)
+		{
+			Vector3 targetTorsoPos = CurrentStance switch
+			{
+				NpcStance.Prone => new Vector3(0.0f, 0.24f, 0.24f),
+				NpcStance.Crouching => new Vector3(0.0f, _torsoBasePos.Y * 0.64f, 0.04f),
+				_ => _torsoBasePos
+			};
+			Vector3 targetTorsoScale = CurrentStance switch
+			{
+				NpcStance.Prone => new Vector3(0.88f, 0.78f, 0.88f),
+				NpcStance.Crouching => new Vector3(1.0f, 0.66f, 1.0f),
+				_ => Vector3.One
+			};
+			float targetTorsoPitch = CurrentStance switch
+			{
+				NpcStance.Prone => -1.35f,
+				NpcStance.Crouching => -0.28f,
+				_ => 0.0f
+			};
+			_torsoMesh.Position = _torsoMesh.Position.Lerp(targetTorsoPos, t);
+			_torsoMesh.Scale = _torsoMesh.Scale.Lerp(targetTorsoScale, t);
+			Vector3 torsoRot = _torsoMesh.Rotation;
+			torsoRot.X = Mathf.Lerp(torsoRot.X, targetTorsoPitch, t);
+			_torsoMesh.Rotation = torsoRot;
+		}
+
+		if (_head != null)
+		{
+			Vector3 targetHeadPos = CurrentStance switch
+			{
+				NpcStance.Prone => new Vector3(0.0f, ProneHeadY, -0.34f),
+				NpcStance.Crouching => new Vector3(0.0f, CrouchHeadY, -0.10f),
+				_ => _headBaseLocalPos
+			};
+			_head.Position = _head.Position.Lerp(targetHeadPos, t);
+		}
+
+		if (_lanternHandAnchor != null)
+		{
+			Vector3 targetHandPos = CurrentStance switch
+			{
+				NpcStance.Prone => new Vector3(_handStandingLocalPos.X * 0.82f, ProneHandY, _handStandingLocalPos.Z - 0.24f),
+				NpcStance.Crouching => new Vector3(_handStandingLocalPos.X * 0.92f, CrouchHandY, _handStandingLocalPos.Z - 0.08f),
+				_ => _handStandingLocalPos
+			};
+			_lanternAnchorBaseLocalPos = _lanternAnchorBaseLocalPos.Lerp(targetHandPos, t);
+		}
+	}
+
+	private NpcStance DetermineDesiredStance()
+	{
+		NpcStance desired = GetRoutineDesiredStance();
+
+		// Probe ceiling clearance ahead along our heading so the NPC ducks before hitting a low arch
+		Vector3 forward = -GlobalTransform.Basis.Z;
+		forward.Y = 0.0f;
+		if (forward.LengthSquared() > 0.001f)
+			forward = forward.Normalized();
+
+		float nearAheadClearance = ProbeCeilingClearance(GlobalPosition + forward * 0.65f);
+		float farAheadClearance = ProbeCeilingClearance(GlobalPosition + forward * 1.25f);
+		float minAheadClearance = Mathf.Min(nearAheadClearance, farAheadClearance);
+
+		if (minAheadClearance < CrouchHeight + 0.12f)
+			return NpcStance.Prone;
+		if (minAheadClearance < StandingHeight + 0.10f && desired == NpcStance.Standing)
+			desired = NpcStance.Crouching;
+
+		// Proactively crouch when inside or about to enter a crawlspace tile
+		bool inOrEnteringCrawlspace = false;
+		if (_generator != null)
+		{
+			if (_generator.IsCrawlspaceWorldPos(GlobalPosition))
+				inOrEnteringCrawlspace = true;
+			else if (_pathIndex < _path.Count && _generator.IsCrawlspaceWorldPos(_path[_pathIndex]) && GlobalPosition.DistanceTo(_path[_pathIndex]) < _generator.TileSize * 1.15f)
+				inOrEnteringCrawlspace = true;
+		}
+		if (inOrEnteringCrawlspace && desired == NpcStance.Standing)
+			desired = NpcStance.Crouching;
+
+		// Tactical chase stance: crouch to peer/pursue when the player drops low or dives into a crawlspace
+		if (CurrentState == NpcState.Chasing && _player != null && IsInstanceValid(_player))
+		{
+			float distToPlayer = GlobalPosition.DistanceTo(_player.GlobalPosition);
+			bool playerInCrawlspace = _generator != null && _generator.IsCrawlspaceWorldPos(_player.GlobalPosition);
+			if (_player.IsProne && (distToPlayer <= 4.2f || playerInCrawlspace))
+			{
+				// Drop prone if the player is right inside a tight crawlspace, otherwise crouch for fast pursuit
+				desired = playerInCrawlspace && distToPlayer <= 3.5f ? NpcStance.Prone : NpcStance.Crouching;
+			}
+			else if (_player.IsCrouching && distToPlayer <= 4.0f && desired == NpcStance.Standing)
+			{
+				desired = NpcStance.Crouching;
+			}
+		}
+		// Tactical search stance: crouch when pausing to scan near a low tunnel or crawlspace
+		else if ((CurrentState == NpcState.InvestigatingLook || CurrentState == NpcState.SearchingMove) && inOrEnteringCrawlspace && desired == NpcStance.Standing)
+		{
+			desired = NpcStance.Crouching;
+		}
+
+		return desired;
+	}
+
+	private float ProbeCeilingClearance(Vector3 floorWorldPos)
+	{
+		var spaceState = GetWorld3D()?.DirectSpaceState;
+		if (spaceState == null)
+			return StandingHeight + 1.0f;
+
+		Vector3 from = new Vector3(floorWorldPos.X, GlobalPosition.Y + 0.18f, floorWorldPos.Z);
+		Vector3 to = new Vector3(floorWorldPos.X, GlobalPosition.Y + StandingHeight + 0.25f, floorWorldPos.Z);
+		var query = PhysicsRayQueryParameters3D.Create(from, to, 1);
+		query.CollideWithAreas = false;
+		query.Exclude = new Godot.Collections.Array<Rid> { GetRid() };
+
+		var hit = spaceState.IntersectRay(query);
+		if (hit.Count == 0)
+			return StandingHeight + 0.25f;
+
+		Vector3 hitPos = (Vector3)hit["position"];
+		return Mathf.Max(0.0f, hitPos.Y - GlobalPosition.Y);
+	}
+
 	// Checks both left and right shoulder rays so the NPC doesn't try to sprint straight across a corner
 	// when only a hairline eye-height ray can see the player.
 	private bool HasClearBodyPathTo(Vector3 targetWorldPos)
 	{
-		Vector3 origin = GlobalPosition + Vector3.Up * 0.9f;
+		Vector3 origin = GlobalPosition + Vector3.Up * GetStanceProbeHeight();
 		Vector3 target = new Vector3(targetWorldPos.X, origin.Y, targetWorldPos.Z);
 		Vector3 flat = target - origin;
 		if (flat.LengthSquared() < 0.04f)
@@ -1305,7 +1959,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 		if (spaceState == null)
 			return desiredDir;
 
-		Vector3 origin = GlobalPosition + Vector3.Up * 0.85f;
+		Vector3 origin = GlobalPosition + Vector3.Up * GetStanceProbeHeight();
 		Vector3 right = new Vector3(-desiredDir.Z, 0.0f, desiredDir.X);
 		var exclude = new Godot.Collections.Array<Rid> { GetRid() };
 		if (_player != null && IsInstanceValid(_player))
@@ -1368,8 +2022,11 @@ public partial class NoiseInvestigator : CharacterBody3D
 	// Detects if the NPC snagged on a corner or physics prop and pulls it back to the current cell center
 	private void UpdateStuckRecovery(float dt)
 	{
-		bool shouldBeMoving = CurrentState == NpcState.InvestigatingMove
+		bool routineMoving = CurrentState == NpcState.Idle && IsRoutineMoving();
+		bool shouldBeMoving = routineMoving
+			|| CurrentState == NpcState.InvestigatingMove
 			|| CurrentState == NpcState.SearchingMove
+			|| CurrentState == NpcState.Fleeing
 			|| CurrentState == NpcState.Returning
 			|| (CurrentState == NpcState.Chasing && GlobalPosition.DistanceTo(_lastKnownPlayerPos) > StopDistanceFromPlayer + 0.35f);
 
@@ -1402,8 +2059,10 @@ public partial class NoiseInvestigator : CharacterBody3D
 		{
 			Vector3 goal = CurrentState switch
 			{
+				NpcState.Idle => _activePathGoal,
 				NpcState.Returning => _homePosition,
 				NpcState.Chasing => _lastKnownPlayerPos,
+				NpcState.Fleeing => _activePathGoal,
 				NpcState.SearchingMove => _activePathGoal,
 				_ => _currentInvestigatePos
 			};
@@ -1413,7 +2072,11 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 		// If a target spot is genuinely unreachable (e.g. wedged behind debris), wrap up cleanly instead of freezing
 		_stuckRecoveryAttempts = 0;
-		if (CurrentState == NpcState.InvestigatingMove)
+		if (CurrentState == NpcState.Idle && routineMoving)
+		{
+			OnRoutineStuck();
+		}
+		else if (CurrentState == NpcState.InvestigatingMove)
 		{
 			BeginLocalAreaSearch();
 		}
@@ -1422,13 +2085,17 @@ public partial class NoiseInvestigator : CharacterBody3D
 			CurrentState = NpcState.InvestigatingLook;
 			_lookTimer = SearchSpotPauseDuration * 0.6f;
 		}
+		else if (CurrentState == NpcState.Fleeing)
+		{
+			PickFleeDestination();
+		}
 		else if (CurrentState == NpcState.Returning)
 		{
-			CurrentState = NpcState.Idle;
+			OnReturnedHome();
 		}
 	}
 
-	private void SweepHead(float dt, float speed, float maxAngleDeg)
+	protected void SweepHead(float dt, float speed, float maxAngleDeg)
 	{
 		if (_head == null)
 			return;
@@ -1439,7 +2106,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 		_head.Rotation = rot;
 	}
 
-	private void CenterHead(float dt)
+	protected void CenterHead(float dt)
 	{
 		if (_head == null)
 			return;
@@ -1451,7 +2118,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	// Spawns a real physics RigidBody3D OilLantern inside the NPC's subtree (with TopLevel = true)
 	// so it swings naturally from the NPC's hand while CollectExternalLights automatically skips it.
-	private void SpawnCarriedLantern()
+	protected virtual void SpawnCarriedLantern()
 	{
 		CarriedLanternScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/oil_lantern.tscn");
 		if (CarriedLanternScene == null)
@@ -1475,7 +2142,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 		_lanternLight = lantern.LanternLight;
 	}
 
-	private Vector3 GetLanternAnchorWorldPos()
+	protected Vector3 GetLanternAnchorWorldPos()
 	{
 		return _lanternHandAnchor != null
 			? _lanternHandAnchor.GlobalPosition
@@ -1484,7 +2151,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	// Checks whether the player can see the NPC's carried lantern so volumetric fog froxels
 	// don't bleed a warm glow through solid catacomb walls when fully occluded.
-	private void UpdateLanternVisibilityToPlayer()
+	protected virtual void UpdateLanternVisibilityToPlayer()
 	{
 		if (_lanternLight == null || !IsInstanceValid(_lanternLight) || _player == null || !IsInstanceValid(_player))
 		{
@@ -1507,7 +2174,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	// Drives the physics-based lantern from its top handle so it swings like a pendulum as the NPC
 	// walks, turns corners, and chases, while tinting slightly hotter as alertness builds.
-	private void UpdateCarriedLantern(float dt)
+	protected virtual void UpdateCarriedLantern(float dt)
 	{
 		if (_carriedLantern == null || !IsInstanceValid(_carriedLantern))
 			return;
@@ -1523,6 +2190,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 		}
 
 		Vector3 targetHandlePos = GetLanternAnchorWorldPos();
+		targetHandlePos.Y = Mathf.Max(targetHandlePos.Y, GlobalPosition.Y + 0.30f);
 		Vector3 handleOffset = _carriedLantern.GlobalTransform.Basis.Y * 0.125f;
 		Vector3 currentHandlePos = _carriedLantern.GlobalPosition + handleOffset;
 
@@ -1563,26 +2231,52 @@ public partial class NoiseInvestigator : CharacterBody3D
 			return;
 
 		float horizSpeed = new Vector2(Velocity.X, Velocity.Z).Length();
-		if (horizSpeed < 0.3f)
+		if (horizSpeed < 0.2f)
 			return;
 
+		float effectiveStride = CurrentStance switch
+		{
+			NpcStance.Prone => StrideDistance * 0.52f,
+			NpcStance.Crouching => StrideDistance * 0.72f,
+			_ => StrideDistance
+		};
+
 		_stepDistanceAccum += horizSpeed * dt;
-		if (_stepDistanceAccum < StrideDistance)
+		if (_stepDistanceAccum < effectiveStride)
 			return;
 
 		_stepDistanceAccum = 0.0f;
 		bool urgent = _activeMoveSpeed >= AlertSpeed - 0.1f;
 
+		float loudness = CurrentStance switch
+		{
+			NpcStance.Prone => 0.24f,
+			NpcStance.Crouching => urgent ? 0.45f : 0.32f,
+			_ => urgent ? 0.85f : 0.55f
+		};
+		float range = CurrentStance switch
+		{
+			NpcStance.Prone => 8.5f,
+			NpcStance.Crouching => urgent ? 13.0f : 10.5f,
+			_ => urgent ? 20.0f : 15.0f
+		};
+		float dbOffset = CurrentStance switch
+		{
+			NpcStance.Prone => -8.5f,
+			NpcStance.Crouching => -6.0f,
+			_ => urgent ? -1.5f : -3.5f
+		};
+
 		AcousticSystem.Instance?.EmitSound(
 			GlobalPosition,
-			urgent ? 0.85f : 0.55f,
-			urgent ? 20.0f : 15.0f,
+			loudness,
+			range,
 			AcousticSoundType.Footstep,
 			this,
 			FootstepSound,
-			0.74f,
-			0.86f,
-			urgent ? -1.5f : -3.5f
+			CurrentStance == NpcStance.Prone ? 0.64f : 0.74f,
+			CurrentStance == NpcStance.Prone ? 0.74f : 0.86f,
+			dbOffset
 		);
 	}
 }
