@@ -1,0 +1,85 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://Scenes/Entity/Items/FuelSupplyItem.cs" id="1_fuel"]
+[ext_resource type="Script" uid="uid://c7275u8t4thh" path="res://Scenes/Systems/Audio/PhysicsSoundEmitter.cs" id="2_snd"]
+[ext_resource type="AudioStream" uid="uid://bqt3rw05i1h6g" path="res://Assets/SoundAssets/TinCanFalling.ogg" id="3_sfx"]
+
+[sub_resource type="PhysicsMaterial" id="PhysicsMaterial_battery"]
+friction = 0.55
+bounce = 0.22
+
+[sub_resource type="CylinderShape3D" id="CylinderShape3D_battery"]
+height = 0.068
+radius = 0.022
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_body"]
+albedo_color = Color(0.12, 0.12, 0.14, 1)
+metallic = 0.45
+roughness = 0.45
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_body"]
+material = SubResource("StandardMaterial3D_body")
+top_radius = 0.021
+bottom_radius = 0.021
+height = 0.046
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_copper"]
+albedo_color = Color(0.76, 0.45, 0.18, 1)
+metallic = 0.75
+roughness = 0.35
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_copper"]
+material = SubResource("StandardMaterial3D_copper")
+top_radius = 0.0215
+bottom_radius = 0.0215
+height = 0.02
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_terminal"]
+albedo_color = Color(0.82, 0.84, 0.86, 1)
+metallic = 0.85
+roughness = 0.28
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_terminal"]
+material = SubResource("StandardMaterial3D_terminal")
+top_radius = 0.008
+bottom_radius = 0.008
+height = 0.006
+
+[node name="Battery" type="RigidBody3D"]
+mass = 0.09
+physics_material_override = SubResource("PhysicsMaterial_battery")
+continuous_cd = true
+contact_monitor = true
+max_contacts_reported = 6
+script = ExtResource("1_fuel")
+Kind = 0
+DisplayName = "Battery"
+UsesRemaining = 1
+RefillSeconds = 240.0
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+shape = SubResource("CylinderShape3D_battery")
+
+[node name="BodyMesh" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.01, 0)
+mesh = SubResource("CylinderMesh_body")
+
+[node name="CopperBand" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.022, 0)
+mesh = SubResource("CylinderMesh_copper")
+
+[node name="Terminal" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.034, 0)
+mesh = SubResource("CylinderMesh_terminal")
+
+[node name="PhysicsSoundEmitter" type="Node" parent="."]
+script = ExtResource("2_snd")
+ImpactSound = ExtResource("3_sfx")
+MinImpactSpeed = 0.9
+MaxImpactSpeed = 7.5
+LoudnessMultiplier = 0.85
+MaxSoundRange = 13.0
+CooldownSeconds = 0.14
+PitchMin = 1.65
+PitchMax = 1.95
+VolumeDbOffset = -5.5

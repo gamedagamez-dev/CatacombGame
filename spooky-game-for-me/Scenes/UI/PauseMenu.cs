@@ -67,9 +67,9 @@ public partial class PauseMenu : CanvasLayer
 		if (_crosshair == null || _crosshairDot == null)
 			return;
 
-		// Hide the center dot while the satchel is open (since the mouse cursor is visible) or paused
-		bool satchelOpen = _player != null && _player.IsSatchelOpen;
-		_crosshair.Visible = !GetTree().Paused && !satchelOpen;
+		// Hide the center dot while the satchel is open, resting on a bed, or paused
+		bool hideCrosshair = _player != null && (_player.IsSatchelOpen || _player.IsResting);
+		_crosshair.Visible = !GetTree().Paused && !hideCrosshair;
 		if (!_crosshair.Visible)
 			return;
 
@@ -85,6 +85,14 @@ public partial class PauseMenu : CanvasLayer
 	{
 		if (@event.IsActionPressed("ui_cancel"))
 		{
+			// Pressing Esc while resting gets you off the bed first instead of opening the pause menu
+			if (!GetTree().Paused && _player != null && _player.IsResting)
+			{
+				_player.StopResting();
+				GetViewport().SetInputAsHandled();
+				return;
+			}
+
 			// Pressing Esc while rummaging in the satchel closes the bag first instead of opening the pause menu
 			if (!GetTree().Paused && _player != null && _player.IsSatchelOpen)
 			{

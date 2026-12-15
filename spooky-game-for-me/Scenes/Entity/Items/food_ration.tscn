@@ -1,0 +1,63 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://Scenes/Entity/Items/ConsumableItem.cs" id="1_consumable"]
+[ext_resource type="Script" uid="uid://c7275u8t4thh" path="res://Scenes/Systems/Audio/PhysicsSoundEmitter.cs" id="2_snd"]
+[ext_resource type="AudioStream" uid="uid://bqt3rw05i1h6g" path="res://Assets/SoundAssets/TinCanFalling.ogg" id="3_tin_sfx"]
+
+[sub_resource type="PhysicsMaterial" id="PhysicsMaterial_ration"]
+friction = 0.55
+bounce = 0.18
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_ration"]
+size = Vector3(0.14, 0.055, 0.095)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_tin"]
+albedo_color = Color(0.28, 0.31, 0.22, 1)
+metallic = 0.35
+roughness = 0.68
+
+[sub_resource type="BoxMesh" id="BoxMesh_tin"]
+material = SubResource("StandardMaterial3D_tin")
+size = Vector3(0.14, 0.05, 0.095)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_label"]
+albedo_color = Color(0.76, 0.68, 0.52, 1)
+roughness = 0.92
+
+[sub_resource type="BoxMesh" id="BoxMesh_label"]
+material = SubResource("StandardMaterial3D_label")
+size = Vector3(0.11, 0.008, 0.068)
+
+[node name="FoodRation" type="RigidBody3D"]
+mass = 0.26
+physics_material_override = SubResource("PhysicsMaterial_ration")
+continuous_cd = true
+contact_monitor = true
+max_contacts_reported = 6
+script = ExtResource("1_consumable")
+Kind = 0
+DisplayName = "Ration Tin"
+RestoreAmount = 0.45
+UsesRemaining = 1
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+shape = SubResource("BoxShape3D_ration")
+
+[node name="TinMesh" type="MeshInstance3D" parent="."]
+mesh = SubResource("BoxMesh_tin")
+
+[node name="LabelMesh" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.025, 0)
+mesh = SubResource("BoxMesh_label")
+
+[node name="PhysicsSoundEmitter" type="Node" parent="."]
+script = ExtResource("2_snd")
+ImpactSound = ExtResource("3_tin_sfx")
+MinImpactSpeed = 0.7
+MaxImpactSpeed = 7.5
+LoudnessMultiplier = 1.45
+MaxSoundRange = 20.0
+CooldownSeconds = 0.14
+PitchMin = 0.82
+PitchMax = 0.96
+VolumeDbOffset = -1.5

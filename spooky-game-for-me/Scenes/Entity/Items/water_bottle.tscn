@@ -1,0 +1,69 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://Scenes/Entity/Items/ConsumableItem.cs" id="1_consumable"]
+[ext_resource type="Script" uid="uid://c7275u8t4thh" path="res://Scenes/Systems/Audio/PhysicsSoundEmitter.cs" id="2_snd"]
+[ext_resource type="AudioStream" uid="uid://bqt3rw05i1h6g" path="res://Assets/SoundAssets/TinCanFalling.ogg" id="3_sfx"]
+
+[sub_resource type="PhysicsMaterial" id="PhysicsMaterial_bottle"]
+friction = 0.48
+bounce = 0.22
+
+[sub_resource type="CylinderShape3D" id="CylinderShape3D_bottle"]
+height = 0.21
+radius = 0.038
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_bottle"]
+transparency = 1
+albedo_color = Color(0.46, 0.66, 0.78, 0.72)
+roughness = 0.28
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_body"]
+material = SubResource("StandardMaterial3D_bottle")
+top_radius = 0.036
+bottom_radius = 0.038
+height = 0.17
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_cap"]
+albedo_color = Color(0.16, 0.22, 0.30, 1)
+roughness = 0.65
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_cap"]
+material = SubResource("StandardMaterial3D_cap")
+top_radius = 0.018
+bottom_radius = 0.02
+height = 0.038
+
+[node name="WaterBottle" type="RigidBody3D"]
+mass = 0.32
+physics_material_override = SubResource("PhysicsMaterial_bottle")
+continuous_cd = true
+contact_monitor = true
+max_contacts_reported = 6
+script = ExtResource("1_consumable")
+Kind = 1
+DisplayName = "Water Bottle"
+RestoreAmount = 0.4
+UsesRemaining = 2
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+shape = SubResource("CylinderShape3D_bottle")
+
+[node name="BottleMesh" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.015, 0)
+mesh = SubResource("CylinderMesh_body")
+
+[node name="CapMesh" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.085, 0)
+mesh = SubResource("CylinderMesh_cap")
+
+[node name="PhysicsSoundEmitter" type="Node" parent="."]
+script = ExtResource("2_snd")
+ImpactSound = ExtResource("3_sfx")
+MinImpactSpeed = 0.75
+MaxImpactSpeed = 7.5
+LoudnessMultiplier = 1.15
+MaxSoundRange = 16.0
+CooldownSeconds = 0.15
+PitchMin = 0.68
+PitchMax = 0.80
+VolumeDbOffset = -4.5

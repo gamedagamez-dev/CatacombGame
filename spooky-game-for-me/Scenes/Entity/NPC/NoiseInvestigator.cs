@@ -105,6 +105,12 @@ public partial class NoiseInvestigator : CharacterBody3D
 	[Export] public float FinalWaypointReachRadius = 0.55f; // Generous radius at final sound/light spots near walls
 	[Export] public float Gravity = 18.0f;
 
+	[ExportGroup("Carried Lantern")]
+	[Export] public PackedScene CarriedLanternScene;
+	[Export] public float LanternHandleStiffness = 115.0f;
+	[Export] public float LanternHandleDamping = 14.0f;
+	[Export] public float LanternMaxSnapDistance = 1.25f;
+
 	[ExportGroup("Footstep Acoustics")]
 	[Export] public AudioStream FootstepSound;
 	[Export] public float StrideDistance = 1.45f;
@@ -116,13 +122,15 @@ public partial class NoiseInvestigator : CharacterBody3D
 	public float Alertness => _alertness;
 	public float CombinedSenseMultiplier => Mathf.Clamp(Awareness * _alertness, 0.35f, 2.5f);
 
-	private static readonly Color SearchLightIdleColor = new(0.98f, 0.78f, 0.48f);
-	private static readonly Color SearchLightAlertColor = new(1.0f, 0.36f, 0.22f);
-	private const float SearchLightVisibleFogEnergy = 0.45f;
+	private static readonly Color LanternIdleColor = new(1.0f, 0.72f, 0.36f);
+	private static readonly Color LanternAlertColor = new(1.0f, 0.38f, 0.20f);
 
 	private CatacombGenerator _generator;
 	private Node3D _head;
-	private SpotLight3D _searchLight;
+	private Node3D _lanternHandAnchor;
+	private Vector3 _lanternAnchorBaseLocalPos;
+	private OilLantern _carriedLantern;
+	private OmniLight3D _lanternLight;
 	private Player3d _player;
 	private Vector3 _homePosition;
 
@@ -147,7 +155,8 @@ public partial class NoiseInvestigator : CharacterBody3D
 	private Vector3 _currentInvestigatePos;
 	private ulong _investigatingLightId;
 	private float _stepDistanceAccum;
-	private bool _isSearchLightVisibleToPlayer;
+	private bool _isLanternVisibleToPlayer;
+	private float _lanternBobPhase;
 	private float _chaseRepathTimer;
 	private float _stuckTimer;
 	private int _stuckRecoveryAttempts;
@@ -188,7 +197,10 @@ public partial class NoiseInvestigator : CharacterBody3D
 	public override void _Ready()
 	{
 		_head = GetNodeOrNull<Node3D>("Head");
-		_searchLight = GetNodeOrNull<SpotLight3D>("Head/SearchLight");
+		_lanternHandAnchor = GetNodeOrNull<Node3D>("LanternHandAnchor");
+		if (_lanternHandAnchor != null)
+			_lanternAnchorBaseLocalPos = _lanternHandAnchor.Position;
+
 		_homePosition = _homePosition == Vector3.Zero ? GlobalPosition : _homePosition;
 		_activeMoveSpeed = WalkSpeed;
 		_lastProgressPos = GlobalPosition;
@@ -198,6 +210,8 @@ public partial class NoiseInvestigator : CharacterBody3D
 		{
 			FootstepSound = ResourceLoader.Load<AudioStream>("res://Assets/SoundAssets/Footstep.ogg");
 		}
+
+		SpawnCarriedLantern();
 
 		if (AcousticSystem.Instance != null)
 		{
@@ -344,10 +358,10 @@ public partial class NoiseInvestigator : CharacterBody3D
 				break;
 		}
 
-		UpdateSearchLight(dt);
-
 		Velocity = vel;
 		MoveAndSlide();
+
+		UpdateCarriedLantern(dt);
 
 		UpdateStuckRecovery(dt);
 		UpdateFootsteps(dt);
@@ -356,7 +370,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 	private void UpdateVisionAndLightSenses()
 	{
 		EnsurePlayerReference();
-		UpdateSearchLightVisibilityToPlayer();
+		UpdateLanternVisibilityToPlayer();
 
 		// Keep the cached external light list fresh for both player-illumination and light-spotting checks
 		_lightScanTimer -= SenseCheckInterval;
@@ -586,10 +600,15 @@ public partial class NoiseInvestigator : CharacterBody3D
 	{
 		float lightLevel = AmbientVisibilityFloor;
 
-		// 1. Check if the NPC's own searchlight beam is sweeping across the player
-		if (_searchLight != null && _searchLight.IsVisibleInTree() && _searchLight.LightEnergy > 0.05f)
+		// 1. Check if the NPC's own carried oil lantern illuminates the player
+		if (_lanternLight != null && IsInstanceValid(_lanternLight) && _lanternLight.IsVisibleInTree() && _lanternLight.LightEnergy > 0.05f)
 		{
-			lightLevel += EvaluateSpotContribution(_searchLight, samplePos, null);
+			float lanternDist = _lanternLight.GlobalPosition.DistanceTo(samplePos);
+			if (lanternDist <= _lanternLight.OmniRange && HasClearWorldRay(_lanternLight.GlobalPosition, samplePos, _carriedLantern))
+			{
+				float falloff = 1.0f - (lanternDist / Mathf.Max(_lanternLight.OmniRange, 0.1f));
+				lightLevel += falloff * falloff * Mathf.Clamp(_lanternLight.LightEnergy * 0.72f, 0.1f, 1.0f);
+			}
 		}
 
 		// 2. Check all external lights (player's flashlight, dropped flashlights, ambient lamps)
@@ -1430,57 +1449,110 @@ public partial class NoiseInvestigator : CharacterBody3D
 		_head.Rotation = rot;
 	}
 
-	// Checks whether the player can see either the NPC's searchlight or its beam hitting a nearby wall,
-	// so volumetric fog froxels don't bleed a faint glow through solid catacomb walls when fully occluded.
-	private void UpdateSearchLightVisibilityToPlayer()
+	// Spawns a real physics RigidBody3D OilLantern inside the NPC's subtree (with TopLevel = true)
+	// so it swings naturally from the NPC's hand while CollectExternalLights automatically skips it.
+	private void SpawnCarriedLantern()
 	{
-		if (_searchLight == null || _player == null || !IsInstanceValid(_player))
+		CarriedLanternScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/oil_lantern.tscn");
+		if (CarriedLanternScene == null)
+			return;
+
+		if (CarriedLanternScene.Instantiate() is not OilLantern lantern)
+			return;
+
+		lantern.Name = "CarriedOilLantern";
+		lantern.TopLevel = true;
+		AddChild(lantern);
+		lantern.ConfigureForNpcCarry();
+		lantern.AddCollisionExceptionWith(this);
+
+		Vector3 spawnPos = GetLanternAnchorWorldPos() - Vector3.Up * 0.125f;
+		Transform3D xform = new Transform3D(Basis.Identity, spawnPos);
+		lantern.GlobalTransform = xform;
+		PhysicsServer3D.BodySetState(lantern.GetRid(), PhysicsServer3D.BodyState.Transform, xform);
+
+		_carriedLantern = lantern;
+		_lanternLight = lantern.LanternLight;
+	}
+
+	private Vector3 GetLanternAnchorWorldPos()
+	{
+		return _lanternHandAnchor != null
+			? _lanternHandAnchor.GlobalPosition
+			: GlobalPosition + GlobalTransform.Basis * new Vector3(0.34f, 1.18f, -0.34f);
+	}
+
+	// Checks whether the player can see the NPC's carried lantern so volumetric fog froxels
+	// don't bleed a warm glow through solid catacomb walls when fully occluded.
+	private void UpdateLanternVisibilityToPlayer()
+	{
+		if (_lanternLight == null || !IsInstanceValid(_lanternLight) || _player == null || !IsInstanceValid(_player))
 		{
-			_isSearchLightVisibleToPlayer = false;
+			_isLanternVisibleToPlayer = false;
 			return;
 		}
 
 		Node3D playerCam = _player.GetNodeOrNull<Node3D>("Head/Camera3D");
 		Vector3 camPos = playerCam != null ? playerCam.GlobalPosition : _player.GlobalPosition + Vector3.Up * 0.55f;
-		Vector3 lightPos = _searchLight.GlobalPosition;
+		Vector3 lightPos = _lanternLight.GlobalPosition;
 
-		if (camPos.DistanceTo(lightPos) > _searchLight.SpotRange + 10.0f)
+		if (camPos.DistanceTo(lightPos) > _lanternLight.OmniRange + 10.0f)
 		{
-			_isSearchLightVisibleToPlayer = false;
+			_isLanternVisibleToPlayer = false;
 			return;
 		}
 
-		if (HasClearWorldRay(camPos, lightPos, _player))
-		{
-			_isSearchLightVisibleToPlayer = true;
-			return;
-		}
-
-		// Still allow the volumetric cone if the beam itself is sweeping into a corridor the player can see
-		if (TryGetSpotBeamHit(_searchLight, null, out Vector3 beamSplash) &&
-			HasClearWorldRay(camPos, beamSplash, _player))
-		{
-			_isSearchLightVisibleToPlayer = true;
-			return;
-		}
-
-		_isSearchLightVisibleToPlayer = false;
+		_isLanternVisibleToPlayer = HasClearWorldRay(camPos, lightPos, _player);
 	}
 
-	// Diegetic alertness cue: shifts the searchlight gradually from warm idle -> alert red-orange
-	// as detection builds, and fades volumetric fog energy to 0 behind walls.
-	private void UpdateSearchLight(float dt)
+	// Drives the physics-based lantern from its top handle so it swings like a pendulum as the NPC
+	// walks, turns corners, and chases, while tinting slightly hotter as alertness builds.
+	private void UpdateCarriedLantern(float dt)
 	{
-		if (_searchLight == null)
+		if (_carriedLantern == null || !IsInstanceValid(_carriedLantern))
 			return;
+
+		float horizSpeed = new Vector2(Velocity.X, Velocity.Z).Length();
+		if (_lanternHandAnchor != null)
+		{
+			// Natural arm stride bob so the hanging lantern sways rhythmically while stalking
+			_lanternBobPhase += dt * (horizSpeed > 0.2f ? horizSpeed * 2.4f : 1.4f);
+			float bobY = horizSpeed > 0.2f ? Mathf.Sin(_lanternBobPhase) * 0.045f : Mathf.Sin(_lanternBobPhase) * 0.008f;
+			float bobZ = horizSpeed > 0.2f ? Mathf.Cos(_lanternBobPhase * 0.5f) * 0.055f : 0.0f;
+			_lanternHandAnchor.Position = _lanternAnchorBaseLocalPos + new Vector3(0.0f, bobY, bobZ);
+		}
+
+		Vector3 targetHandlePos = GetLanternAnchorWorldPos();
+		Vector3 handleOffset = _carriedLantern.GlobalTransform.Basis.Y * 0.125f;
+		Vector3 currentHandlePos = _carriedLantern.GlobalPosition + handleOffset;
+
+		// Safety snap if the lantern ever snags behind a tight doorway jamb
+		if (currentHandlePos.DistanceTo(targetHandlePos) > LanternMaxSnapDistance)
+		{
+			Transform3D recovered = new Transform3D(Basis.Identity, targetHandlePos - Vector3.Up * 0.125f);
+			_carriedLantern.GlobalTransform = recovered;
+			PhysicsServer3D.BodySetState(_carriedLantern.GetRid(), PhysicsServer3D.BodyState.Transform, recovered);
+			PhysicsServer3D.BodySetState(_carriedLantern.GetRid(), PhysicsServer3D.BodyState.LinearVelocity, Velocity);
+			PhysicsServer3D.BodySetState(_carriedLantern.GetRid(), PhysicsServer3D.BodyState.AngularVelocity, Vector3.Zero);
+		}
+		else
+		{
+			Vector3 toAnchor = targetHandlePos - currentHandlePos;
+			Vector3 relVel = _carriedLantern.LinearVelocity - Velocity;
+			float mass = Mathf.Max(_carriedLantern.Mass, 0.1f);
+			Vector3 force = (toAnchor * LanternHandleStiffness - relVel * LanternHandleDamping + Vector3.Up * 9.8f) * mass;
+			if (force.Length() > 140.0f)
+				force = force.Normalized() * 140.0f;
+			_carriedLantern.ApplyForce(force, handleOffset);
+		}
 
 		float alertnessTint = Mathf.Clamp((_alertness - 1.0f) * 0.45f, 0.0f, 0.35f);
 		float alertT = CurrentState == NpcState.Chasing ? 1.0f : Mathf.Clamp(Mathf.Max(_detectionLevel, alertnessTint), 0.0f, 0.85f);
-		Color targetColor = SearchLightIdleColor.Lerp(SearchLightAlertColor, alertT);
-		_searchLight.LightColor = _searchLight.LightColor.Lerp(targetColor, 6.0f * dt);
+		Color targetColor = LanternIdleColor.Lerp(LanternAlertColor, alertT);
+		_carriedLantern.ColorTintOverride = _carriedLantern.ColorTintOverride.Lerp(targetColor, 6.0f * dt);
 
-		float targetFogEnergy = _isSearchLightVisibleToPlayer ? SearchLightVisibleFogEnergy : 0.0f;
-		_searchLight.LightVolumetricFogEnergy = Mathf.Lerp(_searchLight.LightVolumetricFogEnergy, targetFogEnergy, 10.0f * dt);
+		float targetFogScale = _isLanternVisibleToPlayer ? 1.0f : 0.0f;
+		_carriedLantern.VolumetricFogEnergyScale = Mathf.Lerp(_carriedLantern.VolumetricFogEnergyScale, targetFogScale, 10.0f * dt);
 	}
 
 	// Emits heavier, lower-pitched footsteps through AcousticSystem so the player can hear

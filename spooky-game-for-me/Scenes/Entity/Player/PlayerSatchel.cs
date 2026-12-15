@@ -275,6 +275,16 @@ public partial class PlayerSatchel : Node3D
 		}
 	}
 
+	public T FindStoredItem<T>() where T : RigidBody3D
+	{
+		for (int i = 0; i < _slots.Count; i++)
+		{
+			if (_slots[i] != null && IsInstanceValid(_slots[i].Body) && _slots[i].Body is T match)
+				return match;
+		}
+		return null;
+	}
+
 	public bool TryGetChestPocketAnchorWorld(out Vector3 worldPos, out Basis worldBasis)
 	{
 		if (_chestPocketArea != null && IsInstanceValid(_chestPocketArea))
@@ -405,11 +415,16 @@ public partial class PlayerSatchel : Node3D
 		anchor.AddChild(body);
 
 		body.Position = Vector3.Zero;
-		// Seat flashlights upright with the lens angled slightly up; tilt other small props naturally
+		// Seat flashlights and oil lanterns upright; tilt other small props naturally
 		if (body is Flashlight)
 		{
 			body.RotationDegrees = new Vector3(72.0f, 0.0f, 0.0f);
 			body.Scale = record.OriginalScale * 0.72f;
+		}
+		else if (body is OilLantern)
+		{
+			body.RotationDegrees = Vector3.Zero;
+			body.Scale = record.OriginalScale * 0.62f;
 		}
 		else
 		{

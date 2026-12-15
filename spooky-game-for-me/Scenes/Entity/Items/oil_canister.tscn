@@ -1,0 +1,79 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://Scenes/Entity/Items/FuelSupplyItem.cs" id="1_fuel"]
+[ext_resource type="Script" uid="uid://c7275u8t4thh" path="res://Scenes/Systems/Audio/PhysicsSoundEmitter.cs" id="2_snd"]
+[ext_resource type="AudioStream" uid="uid://bqt3rw05i1h6g" path="res://Assets/SoundAssets/TinCanFalling.ogg" id="3_sfx"]
+
+[sub_resource type="PhysicsMaterial" id="PhysicsMaterial_canister"]
+friction = 0.6
+bounce = 0.14
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_canister"]
+size = Vector3(0.115, 0.195, 0.075)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_can"]
+albedo_color = Color(0.56, 0.16, 0.12, 1)
+metallic = 0.42
+roughness = 0.58
+
+[sub_resource type="BoxMesh" id="BoxMesh_can"]
+material = SubResource("StandardMaterial3D_can")
+size = Vector3(0.115, 0.17, 0.075)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_label"]
+albedo_color = Color(0.84, 0.72, 0.44, 1)
+roughness = 0.86
+
+[sub_resource type="BoxMesh" id="BoxMesh_label"]
+material = SubResource("StandardMaterial3D_label")
+size = Vector3(0.088, 0.072, 0.078)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_cap"]
+albedo_color = Color(0.72, 0.58, 0.28, 1)
+metallic = 0.78
+roughness = 0.35
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_cap"]
+material = SubResource("StandardMaterial3D_cap")
+top_radius = 0.015
+bottom_radius = 0.017
+height = 0.026
+
+[node name="OilCanister" type="RigidBody3D"]
+mass = 0.58
+physics_material_override = SubResource("PhysicsMaterial_canister")
+continuous_cd = true
+contact_monitor = true
+max_contacts_reported = 6
+script = ExtResource("1_fuel")
+Kind = 1
+DisplayName = "Oil Canister"
+UsesRemaining = 3
+RefillSeconds = 450.0
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+shape = SubResource("BoxShape3D_canister")
+
+[node name="CanMesh" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.012, 0)
+mesh = SubResource("BoxMesh_can")
+
+[node name="LabelMesh" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.008, 0)
+mesh = SubResource("BoxMesh_label")
+
+[node name="BrassCap" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.028, 0.085, 0)
+mesh = SubResource("CylinderMesh_cap")
+
+[node name="PhysicsSoundEmitter" type="Node" parent="."]
+script = ExtResource("2_snd")
+ImpactSound = ExtResource("3_sfx")
+MinImpactSpeed = 0.75
+MaxImpactSpeed = 7.5
+LoudnessMultiplier = 1.35
+MaxSoundRange = 19.0
+CooldownSeconds = 0.16
+PitchMin = 0.68
+PitchMax = 0.82
+VolumeDbOffset = -2.0

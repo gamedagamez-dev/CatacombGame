@@ -133,9 +133,9 @@ public partial class PlayerNotebook : Node3D
 		_rightPageText.Text =
 			"CONDITION\n" +
 			"----------------\n\n" +
-			$"HUNGER\n  {PlayerNeeds.GetStagePips(hStage)}\n  {PlayerNeeds.GetStageName("Hunger", hStage)}\n\n" +
-			$"THIRST\n  {PlayerNeeds.GetStagePips(tStage)}\n  {PlayerNeeds.GetStageName("Thirst", tStage)}\n\n" +
-			$"FATIGUE\n  {PlayerNeeds.GetStagePips(fStage)}\n  {PlayerNeeds.GetStageName("Fatigue", fStage)}";
+			$"HUNGER\n  {PlayerNeeds.GetStageName("Hunger", hStage)}\n\n" +
+			$"THIRST\n  {PlayerNeeds.GetStageName("Thirst", tStage)}\n\n" +
+			$"FATIGUE\n  {PlayerNeeds.GetStageName("Fatigue", fStage)}";
 	}
 
 	private void BuildNotebookVisuals()

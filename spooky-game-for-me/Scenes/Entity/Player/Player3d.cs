@@ -81,6 +81,12 @@ public partial class Player3d : RigidBody3D
 	[Export] public float CrouchStrideDistance = 1.05f;
 	[Export] public float ProneStrideDistance = 0.75f;
 
+	[ExportGroup("Resting")]
+	[Export] public float BedInteractRange = 2.6f;
+	[Export] public float RestCameraLerpSpeed = 4.5f;
+	[Export] public float RestLookYawLimitDeg = 32.0f;
+	[Export] public float RestLookPitchLimitDeg = 22.0f;
+
 	[ExportGroup("Debug / Noclip")]
 	[Export] public float NoclipSpeed = 7.5f;
 	[Export] public float NoclipFastMultiplier = 2.5f;
@@ -94,15 +100,17 @@ public partial class Player3d : RigidBody3D
 	public PlayerStance CurrentStance => _stance;
 	public bool IsNoclip => _isNoclip;
 	public bool IsFullbright => _isFullbright;
+	public bool IsResting => _isResting;
 	public bool IsSatchelOpen => _satchel != null && _satchel.IsOpen;
 	public bool IsNotebookOpen => _notebook != null && _notebook.IsOpen;
 	public bool IsCheckingSelf => _needs != null && _needs.IsCheckingSelf;
 	public PlayerNeeds Needs => _needs;
+	public bool IsIncapacitated => _needs != null && (_needs.IsBlackedOut || _needs.IsCollapsed);
 	public bool HasChestItem => _chestItem != null && IsInstanceValid(_chestItem);
 	public bool HasChestFlashlight => _chestItem is Flashlight && IsInstanceValid(_chestItem);
 	public RigidBody3D ChestItem => HasChestItem ? _chestItem : null;
 	public RigidBody3D HeldBody => _heldBody;
-	public bool CanGrabTarget => _heldBody == null && !_isNoclip && !IsSatchelOpen && !IsNotebookOpen && _grabRay != null && _grabRay.IsColliding() && _grabRay.GetCollider() is RigidBody3D body && body != this;
+	public bool CanGrabTarget => _heldBody == null && !_isNoclip && !_isResting && !IsIncapacitated && !IsSatchelOpen && !IsNotebookOpen && ((_grabRay != null && _grabRay.IsColliding() && _grabRay.GetCollider() is RigidBody3D body && body != this && body != _chestItem) || TryFindBedTarget() != null);
 
 	private Node3D _head;
 	private Camera3D _camera;
@@ -171,14 +179,20 @@ public partial class Player3d : RigidBody3D
 	private float _heldDistance = 1.6f;
 	private float _heldStuckTimer;
 
-	// Dedicated chest pocket mount for holstering any grabbable item (flashlights gain hands-free aim + satchel light)
-	private Node3D _chestPocketMount;
+	// Bed resting state (freezes capsule and smoothly lays the camera onto the survival shelf)
+	private bool _isResting;
+	private SurvivalBed _activeBed;
+	private Vector3 _preRestPosition;
+	private float _preRestYaw;
+	private float _preRestPitch;
+	private float _restBaseYaw;
+	private float _restBasePitch;
+	private float _restLookYawOffset;
+	private float _restLookPitchOffset;
+
+	// Dedicated physics-driven offhand/chest slot (fixed carry distance, cannot be scroll-pushed/pulled)
 	private RigidBody3D _chestItem;
-	private Node _chestOriginalParent;
-	private Vector3 _chestOriginalScale;
-	private uint _chestOriginalLayer;
-	private uint _chestOriginalMask;
-	private bool _chestOriginalFreeze;
+	private float _chestStuckTimer;
 
 	public override void _Ready()
 	{
@@ -201,12 +215,6 @@ public partial class Player3d : RigidBody3D
 		_notebook = GetNodeOrNull<PlayerNotebook>("Head/Camera3D/PlayerNotebook");
 		_needs = GetNodeOrNull<PlayerNeeds>("PlayerNeeds");
 
-		_chestPocketMount = new Node3D
-		{
-			Name = "ChestPocketMount",
-			Position = new Vector3(-0.17f, -0.28f, -0.24f)
-		};
-		_head.AddChild(_chestPocketMount);
 
 		if (FootstepSound == null && ResourceLoader.Exists("res://Assets/SoundAssets/Footstep.ogg"))
 		{
@@ -241,6 +249,7 @@ public partial class Player3d : RigidBody3D
 
 		if (_isNoclip)
 		{
+			StopResting();
 			CloseSatchel();
 			CloseNotebook();
 			ReleaseGrabbedBody();
@@ -346,17 +355,28 @@ public partial class Player3d : RigidBody3D
 	public override void _UnhandledInput(InputEvent @event)
 	{
 		// Yaw rotates the Head node; pitch rotates Camera3D so movement stays flat on the XZ plane
-		if (@event is InputEventMouseMotion motion && Input.MouseMode == Input.MouseModeEnum.Captured)
+		if (@event is InputEventMouseMotion motion && Input.MouseMode == Input.MouseModeEnum.Captured && !IsIncapacitated)
 		{
-			_yaw -= motion.Relative.X * MouseSensitivity;
-			_pitch = Mathf.Clamp(
-				_pitch - motion.Relative.Y * MouseSensitivity,
-				Mathf.DegToRad(-MaxPitchDeg),
-				Mathf.DegToRad(MaxPitchDeg)
-			);
+			if (_isResting)
+			{
+				// Allow limited head-turning while lying down so you can still watch the doorway
+				float yawLim = Mathf.DegToRad(RestLookYawLimitDeg);
+				float pitchLim = Mathf.DegToRad(RestLookPitchLimitDeg);
+				_restLookYawOffset = Mathf.Clamp(_restLookYawOffset - motion.Relative.X * MouseSensitivity * 0.65f, -yawLim, yawLim);
+				_restLookPitchOffset = Mathf.Clamp(_restLookPitchOffset - motion.Relative.Y * MouseSensitivity * 0.65f, -pitchLim, pitchLim);
+			}
+			else
+			{
+				_yaw -= motion.Relative.X * MouseSensitivity;
+				_pitch = Mathf.Clamp(
+					_pitch - motion.Relative.Y * MouseSensitivity,
+					Mathf.DegToRad(-MaxPitchDeg),
+					Mathf.DegToRad(MaxPitchDeg)
+				);
 
-			_head.Rotation = new Vector3(0.0f, _yaw, 0.0f);
-			ApplyCameraRotation();
+				_head.Rotation = new Vector3(0.0f, _yaw, 0.0f);
+				ApplyCameraRotation();
+			}
 		}
 		else if (@event is InputEventMouseButton click && click.Pressed && !GetTree().Paused && !IsSatchelOpen && Input.MouseMode != Input.MouseModeEnum.Captured)
 		{
@@ -376,8 +396,35 @@ public partial class Player3d : RigidBody3D
 			return;
 		}
 
-		if (_isNoclip)
+		if (_isNoclip || IsIncapacitated)
 			return;
+
+		if (_isResting)
+		{
+			if (@event.IsActionPressed("use_item"))
+			{
+				if (_chestItem is Flashlight chestLight && IsInstanceValid(chestLight))
+				{
+					chestLight.Toggle();
+					return;
+				}
+				if (_chestItem is OilLantern chestLantern && IsInstanceValid(chestLantern))
+				{
+					chestLantern.Toggle();
+					return;
+				}
+			}
+
+			if (@event.IsActionPressed("interact") || @event.IsActionPressed("jump") ||
+				@event.IsActionPressed("crouch") || @event.IsActionPressed("prone") ||
+				@event.IsActionPressed("move_forward") || @event.IsActionPressed("move_backward") ||
+				@event.IsActionPressed("move_left") || @event.IsActionPressed("move_right"))
+			{
+				StopResting();
+				GetViewport().SetInputAsHandled();
+			}
+			return;
+		}
 
 		if (@event.IsActionPressed("toggle_satchel") && _satchel != null)
 		{
@@ -406,6 +453,12 @@ public partial class Player3d : RigidBody3D
 		if (IsSatchelOpen)
 			return;
 
+		if (@event.IsActionPressed("reload"))
+		{
+			TryReloadBetweenHands();
+			return;
+		}
+
 		if (@event.IsActionPressed("prone"))
 		{
 			_proneToggled = !_proneToggled;
@@ -425,15 +478,23 @@ public partial class Player3d : RigidBody3D
 		{
 			if (_heldBody != null)
 				ReleaseGrabbedBody();
-			else
-				TryGrabBody();
+			else if (!TryGrabBody())
+				TryStartResting();
 		}
 		else if (@event.IsActionPressed("use_item"))
 		{
 			if (_heldBody is Flashlight heldFlashlight)
 				heldFlashlight.Toggle();
+			else if (_heldBody is OilLantern heldLantern)
+				heldLantern.Toggle();
+			else if (_heldBody is ConsumableItem heldConsumable)
+				heldConsumable.Consume(this);
+			else if (_heldBody is FuelSupplyItem heldFuel)
+				heldFuel.TryUse(this);
 			else if (_chestItem is Flashlight chestFlashlight && IsInstanceValid(chestFlashlight))
 				chestFlashlight.Toggle();
+			else if (_chestItem is OilLantern chestLantern && IsInstanceValid(chestLantern))
+				chestLantern.Toggle();
 		}
 		else if (@event.IsActionPressed("throw") && _heldBody != null)
 		{
@@ -460,6 +521,14 @@ public partial class Player3d : RigidBody3D
 		if (_isNoclip)
 		{
 			UpdateNoclip(dt);
+			return;
+		}
+
+		if (_isResting)
+		{
+			_shakeClock += dt;
+			UpdateResting(dt);
+			UpdateChestItem(dt);
 			return;
 		}
 
@@ -497,12 +566,14 @@ public partial class Player3d : RigidBody3D
 	// inside Jolt's physics step so movement never fights the physics solver
 	public override void _IntegrateForces(PhysicsDirectBodyState3D state)
 	{
-		if (_isNoclip)
+		if (_isNoclip || _isResting)
 			return;
 
 		float dt = state.Step;
 
-		Vector2 inputDir = Input.GetVector("move_left", "move_right", "move_forward", "move_backward");
+		Vector2 inputDir = IsIncapacitated
+			? Vector2.Zero
+			: Input.GetVector("move_left", "move_right", "move_forward", "move_backward");
 		Vector3 wishDir = _head.GlobalTransform.Basis * new Vector3(inputDir.X, 0.0f, inputDir.Y);
 		wishDir.Y = 0.0f;
 		if (wishDir.LengthSquared() > 0.0001f)
@@ -526,6 +597,8 @@ public partial class Player3d : RigidBody3D
 			targetSpeed *= 0.55f;
 		if (IsNotebookOpen || IsCheckingSelf)
 			targetSpeed *= 0.65f;
+		if (_needs != null)
+			targetSpeed *= _needs.GetMoveSpeedMultiplier();
 
 		Vector3 currentVel = state.LinearVelocity;
 		Vector3 horizontalVel = new Vector3(currentVel.X, 0.0f, currentVel.Z);
@@ -612,7 +685,7 @@ public partial class Player3d : RigidBody3D
 		else
 			_coyoteTimer = Mathf.Max(0.0f, _coyoteTimer - dt);
 
-		if (Input.IsActionJustPressed("jump") && _stance == PlayerStance.Standing)
+		if (!IsIncapacitated && Input.IsActionJustPressed("jump") && _stance == PlayerStance.Standing)
 			_jumpBufferTimer = 0.12f;
 		else
 			_jumpBufferTimer = Mathf.Max(0.0f, _jumpBufferTimer - dt);
@@ -727,7 +800,7 @@ public partial class Player3d : RigidBody3D
 	private void UpdatePeek(float dt)
 	{
 		float rawInput = 0.0f;
-		if (_stance != PlayerStance.Prone)
+		if (_stance != PlayerStance.Prone && !IsIncapacitated)
 		{
 			if (Input.IsActionPressed("peek_left")) rawInput -= 1.0f;
 			if (Input.IsActionPressed("peek_right")) rawInput += 1.0f;
@@ -748,6 +821,8 @@ public partial class Player3d : RigidBody3D
 			var exclude = new Godot.Collections.Array<Rid> { GetRid() };
 			if (_heldBody != null && IsInstanceValid(_heldBody))
 				exclude.Add(_heldBody.GetRid());
+			if (_chestItem != null && IsInstanceValid(_chestItem))
+				exclude.Add(_chestItem.GetRid());
 
 			var query = PhysicsRayQueryParameters3D.Create(origin, origin + sideDir * (maxDist + PeekWallMargin));
 			query.Exclude = exclude;
@@ -770,12 +845,18 @@ public partial class Player3d : RigidBody3D
 
 	private void UpdateStamina(float dt)
 	{
+		float effectiveMax = MaxStamina * (_needs != null ? _needs.GetEffectiveMaxStaminaFactor() : 1.0f);
+		float regenMult = _needs != null ? _needs.GetStaminaRegenMultiplier() : 1.0f;
+		bool needsAllowSprint = _needs == null || _needs.CanSprint;
+		if (_stamina > effectiveMax)
+			_stamina = effectiveMax;
+
 		Vector2 inputDir = Input.GetVector("move_left", "move_right", "move_forward", "move_backward");
 		bool moving = inputDir.LengthSquared() > 0.01f;
-		bool wantsSprint = Input.IsActionPressed("sprint") && moving && _stance == PlayerStance.Standing && _isGrounded && Mathf.Abs(_peekFactor) < 0.15f && !IsSatchelOpen && !IsNotebookOpen && !IsCheckingSelf;
+		bool wantsSprint = !IsIncapacitated && needsAllowSprint && Input.IsActionPressed("sprint") && moving && _stance == PlayerStance.Standing && _isGrounded && Mathf.Abs(_peekFactor) < 0.15f && !IsSatchelOpen && !IsNotebookOpen && !IsCheckingSelf;
 
-		// Once fully winded, force a short recovery to 25% before sprinting is allowed again
-		if (_exhausted && _stamina >= MaxStamina * 0.25f)
+		// Once fully winded, force a short recovery to 25% of current capacity before sprinting is allowed again
+		if (_exhausted && _stamina >= effectiveMax * 0.25f)
 			_exhausted = false;
 
 		_isSprinting = wantsSprint && !_exhausted && _stamina > 0.0f;
@@ -792,8 +873,24 @@ public partial class Player3d : RigidBody3D
 			if (_staminaRegenTimer > 0.0f)
 				_staminaRegenTimer -= dt;
 			else
-				_stamina = Mathf.Min(MaxStamina, _stamina + StaminaRegenPerSecond * dt);
+				_stamina = Mathf.Min(effectiveMax, _stamina + StaminaRegenPerSecond * regenMult * dt);
 		}
+	}
+
+	// Triggered by PlayerNeeds on fatigue micro-sleep or fatal starvation/dehydration collapse
+	public void OnNeedBlackoutStarted(bool isFatalCollapse)
+	{
+		StopResting();
+		CloseSatchel();
+		CloseNotebook();
+		if (isFatalCollapse)
+			ReleaseGrabbedBody();
+		_isSprinting = false;
+		_proneToggled = true;
+		_jumpBufferTimer = 0.0f;
+		_peekFactor = 0.0f;
+		_peekOffsetX = 0.0f;
+		_peekDropY = 0.0f;
 	}
 
 	// Layers stride-driven headbob with physical stance-transition shudders so movement feels weighty
@@ -1039,8 +1136,36 @@ public partial class Player3d : RigidBody3D
 		_notebook?.SetOpen(false);
 	}
 
-	// Single-button chest pocket action (R key or clicking the chest pad beside the open satchel):
-	// holsters the held item, draws the chest item, or swaps them if both are occupied.
+	// Reloads the main-hand item using a compatible offhand/chest item (or vice versa) on R.
+	public bool TryReloadBetweenHands()
+	{
+		if (_heldBody == null || !IsInstanceValid(_heldBody) || !HasChestItem)
+			return false;
+
+		if (_chestItem is FuelSupplyItem offhandFuel && offhandFuel.TryApplyToTarget(this, _heldBody))
+			return true;
+
+		if (_heldBody is FuelSupplyItem mainHandFuel && mainHandFuel.TryApplyToTarget(this, _chestItem))
+			return true;
+
+		return false;
+	}
+
+	// Clears the chest/offhand reference when a single-use or last-use supply item is consumed directly from it.
+	public void ClearChestItemForConsume()
+	{
+		if (_chestItem != null && IsInstanceValid(_chestItem))
+		{
+			RemoveCollisionExceptionWith(_chestItem);
+			if (_heldBody != null && IsInstanceValid(_heldBody))
+				_heldBody.RemoveCollisionExceptionWith(_chestItem);
+		}
+		_chestItem = null;
+		_chestStuckTimer = 0.0f;
+	}
+
+	// Single-button offhand/chest slot action (T key or clicking the chest pad beside the open satchel):
+	// moves the held item to the offhand, draws the offhand item, or swaps them if both are occupied.
 	public bool InteractWithChestPocketQuick()
 	{
 		bool holding = _heldBody != null && IsInstanceValid(_heldBody);
@@ -1068,10 +1193,10 @@ public partial class Player3d : RigidBody3D
 		return false;
 	}
 
-	// Clips any currently held grabbable item into the player's chest pocket so hands stay free
+	// Moves the currently held grabbable item into the physics-driven offhand/chest slot
 	public bool TryHolsterHeldItemToChest()
 	{
-		if (_chestPocketMount == null || HasChestItem || _heldBody == null || !IsInstanceValid(_heldBody))
+		if (HasChestItem || _heldBody == null || !IsInstanceValid(_heldBody))
 			return false;
 
 		RigidBody3D item = DetachHeldBodyForStow();
@@ -1085,27 +1210,13 @@ public partial class Player3d : RigidBody3D
 	private void HolsterBodyToChest(RigidBody3D item)
 	{
 		_chestItem = item;
-		_chestOriginalParent = item.GetParent();
-		_chestOriginalScale = item.Scale;
-		_chestOriginalLayer = item.CollisionLayer;
-		_chestOriginalMask = item.CollisionMask;
-		_chestOriginalFreeze = item.Freeze;
-
-		item.LinearVelocity = Vector3.Zero;
-		item.AngularVelocity = Vector3.Zero;
-		item.Freeze = true;
-		item.CollisionLayer = 0;
-		item.CollisionMask = 0;
-
-		item.GetParent()?.RemoveChild(item);
-		_chestPocketMount.AddChild(item);
-		item.Position = Vector3.Zero;
-		item.Rotation = Vector3.Zero;
-		// Keep flashlights full-size for accurate beam placement; slightly tuck generic props
-		item.Scale = item is Flashlight ? _chestOriginalScale : _chestOriginalScale * 0.80f;
+		_chestStuckTimer = 0.0f;
+		AddCollisionExceptionWith(_chestItem);
+		if (_heldBody != null && IsInstanceValid(_heldBody))
+			_heldBody.AddCollisionExceptionWith(_chestItem);
 	}
 
-	// Unclips the chest-pocket item straight back into the player's hand
+	// Draws the offhand/chest item straight back into the player's main hand
 	public bool TryEquipChestItem()
 	{
 		if (!HasChestItem || _heldBody != null)
@@ -1125,109 +1236,186 @@ public partial class Player3d : RigidBody3D
 			return null;
 
 		RigidBody3D item = _chestItem;
+		RemoveCollisionExceptionWith(item);
+		if (_heldBody != null && IsInstanceValid(_heldBody))
+			_heldBody.RemoveCollisionExceptionWith(item);
+
 		_chestItem = null;
-
-		Node restoreParent = IsInstanceValid(_chestOriginalParent)
-			? _chestOriginalParent
-			: GetTree().CurrentScene;
-
-		Vector3 localSpawn = item is Flashlight
-			? new Vector3(0.18f, -0.16f, -0.58f)
-			: new Vector3(0.0f, -0.06f, -0.82f);
-		Vector3 worldPos = _camera.ToGlobal(localSpawn);
-
-		item.GetParent()?.RemoveChild(item);
-		restoreParent?.AddChild(item);
-
-		item.Scale = _chestOriginalScale;
-		item.CollisionLayer = _chestOriginalLayer;
-		item.CollisionMask = _chestOriginalMask;
-		item.Freeze = _chestOriginalFreeze;
-
-		Transform3D xform = new Transform3D(_camera.GlobalTransform.Basis, worldPos);
-		item.GlobalTransform = xform;
-		PhysicsServer3D.BodySetState(item.GetRid(), PhysicsServer3D.BodyState.Transform, xform);
-		PhysicsServer3D.BodySetState(item.GetRid(), PhysicsServer3D.BodyState.LinearVelocity, LinearVelocity);
-		PhysicsServer3D.BodySetState(item.GetRid(), PhysicsServer3D.BodyState.AngularVelocity, Vector3.Zero);
+		_chestStuckTimer = 0.0f;
 		return item;
 	}
 
-	// Positions the holstered chest item: flashlights shine down the corridor and tilt into the open
-	// satchel; other items rest visibly on the chest-pocket pad while the bag is open and tuck away while walking.
+	// Drives the offhand/chest item with the same Jolt physics spring/pendulum/aiming behavior as
+	// the main hand, but locked to a fixed offhand carry distance (no scroll push/pull).
 	private void UpdateChestItem(float dt)
 	{
-		if (_chestPocketMount == null || !HasChestItem)
+		if (_chestItem == null)
 			return;
 
-		float lerpT = Mathf.Clamp(dt * 12.0f, 0.0f, 1.0f);
+		if (!IsInstanceValid(_chestItem))
+		{
+			_chestItem = null;
+			_chestStuckTimer = 0.0f;
+			return;
+		}
+
+		Vector3 camPos = _camera.GlobalPosition;
 
 		if (_chestItem is Flashlight)
 		{
+			Vector3 idealHoldWorld;
+			Basis aimBasis = _camera.GlobalTransform.Basis;
+
 			if (IsSatchelOpen && _satchel != null)
 			{
-				// Position slightly above-left of the open satchel and aim straight into its 5 compartments
-				Vector3 targetWorldPos = _camera.ToGlobal(new Vector3(-0.22f, 0.12f, -0.32f));
+				// Hold slightly above-left of the open satchel and aim into its compartments
+				idealHoldWorld = _camera.ToGlobal(new Vector3(-0.24f, 0.12f, -0.34f));
 				Vector3 satchelCenter = _satchel.GlobalPosition + (-_camera.GlobalTransform.Basis.Y * 0.02f);
-				Vector3 toSatchel = (satchelCenter - targetWorldPos).Normalized();
-
-				_chestPocketMount.GlobalPosition = _chestPocketMount.GlobalPosition.Lerp(targetWorldPos, lerpT);
+				Vector3 toSatchel = (satchelCenter - idealHoldWorld).Normalized();
 				if (toSatchel.LengthSquared() > 0.001f)
-				{
-					Basis lookBasis = Basis.LookingAt(toSatchel, _camera.GlobalTransform.Basis.Y);
-					Quaternion currQ = _chestPocketMount.GlobalTransform.Basis.GetRotationQuaternion();
-					Quaternion targetQ = lookBasis.GetRotationQuaternion();
-					_chestPocketMount.GlobalBasis = new Basis(currQ.Slerp(targetQ, lerpT));
-				}
+					aimBasis = Basis.LookingAt(toSatchel, _camera.GlobalTransform.Basis.Y);
 			}
 			else if (IsNotebookOpen && _notebook != null)
 			{
-				// Pull the chest flashlight back and aim slightly past the notebook so the softer edge
-				// of the beam lights the pages without blowing out the paper text
-				Vector3 targetWorldPos = _camera.ToGlobal(new Vector3(-0.34f, 0.10f, 0.04f));
+				// Pull back slightly and aim past the notebook so the soft edge lights the pages
+				idealHoldWorld = _camera.ToGlobal(new Vector3(-0.34f, 0.10f, 0.04f));
 				Vector3 softAimPoint = _notebook.GlobalPosition
 					+ _camera.GlobalTransform.Basis.X * 0.14f
 					- _camera.GlobalTransform.Basis.Y * 0.16f;
-				Vector3 toPages = (softAimPoint - targetWorldPos).Normalized();
-				_chestPocketMount.GlobalPosition = _chestPocketMount.GlobalPosition.Lerp(targetWorldPos, lerpT);
+				Vector3 toPages = (softAimPoint - idealHoldWorld).Normalized();
 				if (toPages.LengthSquared() > 0.001f)
-				{
-					Basis lookBasis = Basis.LookingAt(toPages, _camera.GlobalTransform.Basis.Y);
-					Quaternion currQ = _chestPocketMount.GlobalTransform.Basis.GetRotationQuaternion();
-					Quaternion targetQ = lookBasis.GetRotationQuaternion();
-					_chestPocketMount.GlobalBasis = new Basis(currQ.Slerp(targetQ, lerpT));
-				}
+					aimBasis = Basis.LookingAt(toPages, _camera.GlobalTransform.Basis.Y);
 			}
 			else
 			{
-				// Normal chest-pocket carry: follows torso yaw and a gentle portion of vertical pitch
-				Vector3 chestLocalPos = new Vector3(-0.17f, -0.28f, -0.24f);
-				float chestPitch = Mathf.Clamp(_pitch * 0.45f, Mathf.DegToRad(-24.0f), Mathf.DegToRad(18.0f)) - Mathf.DegToRad(4.0f);
-				Quaternion targetLocalQ = Basis.FromEuler(new Vector3(chestPitch, 0.0f, 0.0f)).GetRotationQuaternion();
-				Quaternion currLocalQ = _chestPocketMount.Basis.GetRotationQuaternion();
-
-				_chestPocketMount.Position = _chestPocketMount.Position.Lerp(chestLocalPos, lerpT);
-				_chestPocketMount.Basis = new Basis(currLocalQ.Slerp(targetLocalQ, lerpT));
+				idealHoldWorld = _camera.ToGlobal(new Vector3(-0.22f, -0.18f, -0.46f));
 			}
+
+			Vector3 safeTarget = GetSafeHoldPosition(camPos, idealHoldWorld, 0.18f);
+			float distToTarget = _chestItem.GlobalPosition.DistanceTo(safeTarget);
+			bool blockedByWall = IsLineBlocked(camPos, _chestItem.GlobalPosition);
+
+			if (blockedByWall || distToTarget > 0.65f)
+				_chestStuckTimer += dt;
+			else
+				_chestStuckTimer = 0.0f;
+
+			if ((blockedByWall && _chestStuckTimer >= 0.16f) || distToTarget > 1.35f || _chestStuckTimer >= 0.45f)
+			{
+				SnapChestItem(safeTarget, aimBasis);
+				return;
+			}
+
+			Vector3 pullTarget = blockedByWall
+				? safeTarget.Lerp(camPos + new Vector3(0.0f, -0.14f, 0.0f), 0.55f)
+				: safeTarget;
+			Vector3 toTarget = pullTarget - _chestItem.GlobalPosition;
+			Vector3 relativeVel = _chestItem.LinearVelocity - LinearVelocity;
+			Vector3 force = toTarget * (GrabStiffness * 1.75f) - relativeVel * (GrabDamping * 1.1f);
+			if (force.Length() > MaxGrabForce)
+				force = force.Normalized() * MaxGrabForce;
+
+			_chestItem.ApplyCentralForce(force);
+
+			if (_needs != null)
+			{
+				_needs.GetHandTremorAngles(out float tremorPitch, out float tremorYaw);
+				if (Mathf.Abs(tremorPitch) > 0.0001f || Mathf.Abs(tremorYaw) > 0.0001f)
+					aimBasis = aimBasis * Basis.FromEuler(new Vector3(tremorPitch, tremorYaw, 0.0f));
+			}
+
+			Quaternion targetRot = aimBasis.GetRotationQuaternion();
+			Quaternion currentRot = _chestItem.GlobalTransform.Basis.GetRotationQuaternion();
+			Quaternion deltaRot = targetRot * currentRot.Inverse();
+			if (deltaRot.W < 0.0f)
+				deltaRot = -deltaRot;
+
+			float angle = deltaRot.GetAngle();
+			if (angle > 0.001f)
+				_chestItem.AngularVelocity = deltaRot.GetAxis() * (angle * HeldItemAlignSpeed);
+			else
+				_chestItem.AngularVelocity = Vector3.Zero;
 			return;
 		}
 
-		// Non-flashlight items: display on the chest pocket pad while inspecting the satchel,
-		// and tuck quietly below camera view while moving around.
-		if (IsSatchelOpen && _satchel != null && _satchel.TryGetChestPocketAnchorWorld(out Vector3 anchorPos, out Basis anchorBasis))
+		if (_chestItem is OilLantern)
 		{
-			Vector3 targetWorldPos = anchorPos + anchorBasis.Y * 0.03f;
-			_chestPocketMount.GlobalPosition = _chestPocketMount.GlobalPosition.Lerp(targetWorldPos, lerpT);
-			Quaternion currQ = _chestPocketMount.GlobalTransform.Basis.GetRotationQuaternion();
-			Quaternion targetQ = anchorBasis.GetRotationQuaternion();
-			_chestPocketMount.GlobalBasis = new Basis(currQ.Slerp(targetQ, lerpT));
+			Vector3 idealHoldWorld = IsSatchelOpen
+				? _camera.ToGlobal(new Vector3(-0.28f, 0.02f, -0.40f))
+				: _camera.ToGlobal(new Vector3(-0.26f, -0.18f, -0.52f));
+			Vector3 safeTarget = GetSafeHoldPosition(camPos, idealHoldWorld, 0.16f);
+			float distToTarget = _chestItem.GlobalPosition.DistanceTo(safeTarget);
+			bool blockedByWall = IsLineBlocked(camPos, _chestItem.GlobalPosition);
+
+			if (blockedByWall || distToTarget > 0.70f)
+				_chestStuckTimer += dt;
+			else
+				_chestStuckTimer = 0.0f;
+
+			if ((blockedByWall && _chestStuckTimer >= 0.18f) || distToTarget > 1.4f || _chestStuckTimer >= 0.45f)
+			{
+				SnapChestItem(safeTarget, Basis.FromEuler(new Vector3(0.0f, _yaw, 0.0f)));
+				return;
+			}
+
+			Vector3 handleOffset = _chestItem.GlobalTransform.Basis.Y * 0.11f;
+			Vector3 handleWorldPos = _chestItem.GlobalPosition + handleOffset;
+			Vector3 targetHandlePos = safeTarget + Vector3.Up * 0.11f;
+			Vector3 toTarget = targetHandlePos - handleWorldPos;
+			Vector3 relVel = _chestItem.LinearVelocity - LinearVelocity;
+			float bodyMass = Mathf.Max(_chestItem.Mass, 0.1f);
+			Vector3 force = (toTarget * 115.0f - relVel * 14.0f + Vector3.Up * 9.8f) * bodyMass;
+			if (force.Length() > MaxGrabForce)
+				force = force.Normalized() * MaxGrabForce;
+
+			_chestItem.ApplyForce(force, handleOffset);
+			_chestItem.AngularVelocity *= 0.88f;
+			return;
 		}
+
+		// Generic offhand props (batteries, oil canisters, rations, cans): fixed offhand hold distance
+		Vector3 genericIdeal = (IsSatchelOpen && _satchel != null && _satchel.TryGetChestPocketAnchorWorld(out Vector3 anchorPos, out Basis anchorBasis))
+			? anchorPos + anchorBasis.Y * 0.03f
+			: _camera.ToGlobal(new Vector3(-0.24f, -0.16f, -0.52f));
+		Vector3 genericSafe = GetSafeHoldPosition(camPos, genericIdeal, 0.14f);
+		float genericDist = _chestItem.GlobalPosition.DistanceTo(genericSafe);
+		bool genericBlocked = IsLineBlocked(camPos, _chestItem.GlobalPosition);
+
+		if (genericBlocked || genericDist > 0.75f)
+			_chestStuckTimer += dt;
 		else
+			_chestStuckTimer = 0.0f;
+
+		if ((genericBlocked && _chestStuckTimer >= 0.20f) || genericDist > 1.5f || _chestStuckTimer >= 0.50f)
 		{
-			Vector3 tuckedLocalPos = new Vector3(-0.17f, -0.46f, -0.14f);
-			Quaternion currLocalQ = _chestPocketMount.Basis.GetRotationQuaternion();
-			_chestPocketMount.Position = _chestPocketMount.Position.Lerp(tuckedLocalPos, lerpT);
-			_chestPocketMount.Basis = new Basis(currLocalQ.Slerp(Quaternion.Identity, lerpT));
+			SnapChestItem(genericSafe, _camera.GlobalTransform.Basis);
+			return;
 		}
+
+		Vector3 genToTarget = genericSafe - _chestItem.GlobalPosition;
+		Vector3 desiredVel = LinearVelocity + genToTarget * 14.0f;
+		Vector3 velError = desiredVel - _chestItem.LinearVelocity;
+		Vector3 accel = velError * (0.35f / Mathf.Max(dt, 0.008f));
+		if (accel.Length() > 55.0f)
+			accel = accel.Normalized() * 55.0f;
+
+		float genMass = Mathf.Max(_chestItem.Mass, 0.02f);
+		Vector3 genForce = (accel + Vector3.Up * 9.8f) * genMass;
+		if (genForce.Length() > MaxGrabForce)
+			genForce = genForce.Normalized() * MaxGrabForce;
+
+		_chestItem.ApplyCentralForce(genForce);
+		_chestItem.AngularVelocity *= 0.82f;
+	}
+
+	private void SnapChestItem(Vector3 targetPos, Basis targetBasis)
+	{
+		Transform3D recovered = new Transform3D(targetBasis, targetPos);
+		_chestItem.GlobalTransform = recovered;
+		PhysicsServer3D.BodySetState(_chestItem.GetRid(), PhysicsServer3D.BodyState.Transform, recovered);
+		PhysicsServer3D.BodySetState(_chestItem.GetRid(), PhysicsServer3D.BodyState.LinearVelocity, LinearVelocity);
+		PhysicsServer3D.BodySetState(_chestItem.GetRid(), PhysicsServer3D.BodyState.AngularVelocity, Vector3.Zero);
+		_chestStuckTimer = 0.0f;
 	}
 
 	// Hands the currently held body over to the satchel without dropping it on the floor
@@ -1239,6 +1427,22 @@ public partial class Player3d : RigidBody3D
 		RigidBody3D body = _heldBody;
 		ReleaseGrabbedBody();
 		return body;
+	}
+
+	// Returns whichever physics prop the player is currently aiming at (used by batteries/oil canisters)
+	public RigidBody3D GetLookedAtBody()
+	{
+		if (_grabRay == null)
+			return null;
+		_grabRay.ForceRaycastUpdate();
+		if (_grabRay.IsColliding() && _grabRay.GetCollider() is RigidBody3D body && body != this && body != _heldBody && body != _chestItem)
+			return body;
+		return null;
+	}
+
+	public T FindSatchelItem<T>() where T : RigidBody3D
+	{
+		return _satchel?.FindStoredItem<T>();
 	}
 
 	// Directly equips a RigidBody3D drawn from the satchel into the player's hand
@@ -1253,11 +1457,18 @@ public partial class Player3d : RigidBody3D
 		_heldBody = body;
 		_heldStuckTimer = 0.0f;
 		AddCollisionExceptionWith(_heldBody);
+		if (HasChestItem)
+			_heldBody.AddCollisionExceptionWith(_chestItem);
 
 		if (body is Flashlight)
 		{
 			_heldDistance = 0.58f;
 			_grabTarget.Position = new Vector3(0.18f, -0.16f, -_heldDistance);
+		}
+		else if (body is OilLantern)
+		{
+			_heldDistance = 0.62f;
+			_grabTarget.Position = new Vector3(0.24f, -0.14f, -_heldDistance);
 		}
 		else
 		{
@@ -1266,23 +1477,31 @@ public partial class Player3d : RigidBody3D
 		}
 	}
 
-	private void TryGrabBody()
+	private bool TryGrabBody()
 	{
 		_grabRay.ForceRaycastUpdate();
 		if (!_grabRay.IsColliding())
-			return;
+			return false;
 
-		if (_grabRay.GetCollider() is RigidBody3D body && body != this)
+		if (_grabRay.GetCollider() is RigidBody3D body && body != this && body != _chestItem)
 		{
 			_heldBody = body;
 			_heldStuckTimer = 0.0f;
 			// Ignore collisions between the player capsule and whatever we're carrying so it can't push us around
 			AddCollisionExceptionWith(_heldBody);
+			if (HasChestItem)
+				_heldBody.AddCollisionExceptionWith(_chestItem);
 			if (body is Flashlight)
 			{
 				// Hold the flashlight down and to the right like a real hand position
 				_heldDistance = 0.58f;
 				_grabTarget.Position = new Vector3(0.18f, -0.16f, -_heldDistance);
+			}
+			else if (body is OilLantern)
+			{
+				// Carry the oil lantern slightly forward and right like holding a bail handle
+				_heldDistance = 0.62f;
+				_grabTarget.Position = new Vector3(0.24f, -0.14f, -_heldDistance);
 			}
 			else
 			{
@@ -1293,7 +1512,131 @@ public partial class Player3d : RigidBody3D
 				);
 				_grabTarget.Position = new Vector3(0.0f, 0.0f, -_heldDistance);
 			}
+			return true;
 		}
+		return false;
+	}
+
+	private SurvivalBed TryFindBedTarget()
+	{
+		if (_camera == null || !IsInsideTree())
+			return null;
+
+		Vector3 origin = _camera.GlobalPosition;
+		Vector3 end = origin + (-_camera.GlobalTransform.Basis.Z) * BedInteractRange;
+		var exclude = new Godot.Collections.Array<Rid> { GetRid() };
+		if (_heldBody != null && IsInstanceValid(_heldBody))
+			exclude.Add(_heldBody.GetRid());
+		if (_chestItem != null && IsInstanceValid(_chestItem))
+			exclude.Add(_chestItem.GetRid());
+
+		var query = PhysicsRayQueryParameters3D.Create(origin, end);
+		query.CollideWithAreas = true;
+		query.CollideWithBodies = true;
+		query.Exclude = exclude;
+
+		var hit = GetWorld3D().DirectSpaceState.IntersectRay(query);
+		if (hit.Count > 0 && hit.TryGetValue("collider", out Variant colliderVar))
+		{
+			return colliderVar.AsGodotObject() as SurvivalBed;
+		}
+		return null;
+	}
+
+	private bool TryStartResting()
+	{
+		SurvivalBed bed = TryFindBedTarget();
+		if (bed == null)
+			return false;
+
+		StartResting(bed);
+		return true;
+	}
+
+	private void StartResting(SurvivalBed bed)
+	{
+		CloseSatchel();
+		CloseNotebook();
+		ReleaseGrabbedBody();
+
+		_preRestPosition = GlobalPosition;
+		_preRestYaw = _yaw;
+		_preRestPitch = _pitch;
+
+		_activeBed = bed;
+		_isResting = true;
+		_isSprinting = false;
+		_peekFactor = 0.0f;
+		_peekOffsetX = 0.0f;
+		_peekDropY = 0.0f;
+		_camera.Position = Vector3.Zero;
+
+		// Freeze capsule while resting so the player never clips into or gets pushed by the bed collider
+		Freeze = true;
+		_collisionShape.Disabled = true;
+		LinearVelocity = Vector3.Zero;
+		AngularVelocity = Vector3.Zero;
+
+		bed.GetRestWorldPose(out _, out Vector3 lookDir);
+		_restBaseYaw = Mathf.Atan2(-lookDir.X, -lookDir.Z);
+		_restBasePitch = Mathf.Asin(Mathf.Clamp(lookDir.Y, -0.95f, 0.95f));
+		_restLookYawOffset = 0.0f;
+		_restLookPitchOffset = 0.0f;
+
+		_needs?.SetResting(true, bed.FatigueRecoveryPerSecond);
+	}
+
+	private void UpdateResting(float dt)
+	{
+		if (_activeBed == null || !IsInstanceValid(_activeBed))
+		{
+			StopResting();
+			return;
+		}
+
+		_activeBed.GetRestWorldPose(out Vector3 eyeWorldPos, out _);
+		float t = Mathf.Clamp(RestCameraLerpSpeed * dt, 0.0f, 1.0f);
+
+		_head.GlobalPosition = _head.GlobalPosition.Lerp(eyeWorldPos, t);
+		_yaw = Mathf.LerpAngle(_yaw, _restBaseYaw + _restLookYawOffset, t);
+		_pitch = Mathf.Lerp(_pitch, _restBasePitch + _restLookPitchOffset, t);
+
+		// Gentle head tilt onto the pillow plus slow breathing rise/fall
+		float breathPitch = Mathf.Sin(_shakeClock * 1.15f) * Mathf.DegToRad(0.75f);
+		float targetRoll = Mathf.DegToRad(8.0f) + Mathf.Cos(_shakeClock * 0.85f) * Mathf.DegToRad(0.6f);
+		_camPitchOffset = Mathf.Lerp(_camPitchOffset, breathPitch, t);
+		_camRollOffset = Mathf.Lerp(_camRollOffset, targetRoll, t);
+
+		_head.Rotation = new Vector3(0.0f, _yaw, 0.0f);
+		ApplyCameraRotation();
+	}
+
+	public void StopResting()
+	{
+		if (!_isResting)
+			return;
+
+		_isResting = false;
+		_activeBed = null;
+		_needs?.SetResting(false);
+
+		_collisionShape.Disabled = false;
+		Freeze = false;
+		TeleportTo(_preRestPosition);
+
+		float headY = _stance switch
+		{
+			PlayerStance.Prone => ProneHeadOffset,
+			PlayerStance.Crouching => CrouchHeadOffset,
+			_ => StandingHeadOffset
+		};
+		_head.Position = new Vector3(0.0f, headY, 0.0f);
+		_yaw = _preRestYaw;
+		_pitch = _preRestPitch;
+		_camPitchOffset = 0.0f;
+		_camRollOffset = 0.0f;
+		_head.Rotation = new Vector3(0.0f, _yaw, 0.0f);
+		ApplyCameraRotation();
 	}
 
 	private void UpdateGrabbedBody(float dt)
@@ -1310,6 +1653,12 @@ public partial class Player3d : RigidBody3D
 		if (_heldBody is Flashlight)
 		{
 			UpdateHeldFlashlight(dt);
+			return;
+		}
+
+		if (_heldBody is OilLantern)
+		{
+			UpdateHeldLantern(dt);
 			return;
 		}
 
@@ -1336,6 +1685,49 @@ public partial class Player3d : RigidBody3D
 
 		_heldBody.ApplyCentralForce(force);
 		_heldBody.AngularVelocity *= 0.82f;
+	}
+
+	// Keeps a carried oil lantern hanging upright from its top handle with subtle motion sway
+	private void UpdateHeldLantern(float dt)
+	{
+		Vector3 camPos = _camera.GlobalPosition;
+		Vector3 idealHoldWorld = IsSatchelOpen
+			? _camera.ToGlobal(new Vector3(0.32f, 0.02f, -0.44f))
+			: _grabTarget.GlobalPosition;
+		Vector3 safeTarget = GetSafeHoldPosition(camPos, idealHoldWorld, 0.16f);
+		float distToTarget = _heldBody.GlobalPosition.DistanceTo(safeTarget);
+		bool blockedByWall = IsLineBlocked(camPos, _heldBody.GlobalPosition);
+
+		if (blockedByWall || distToTarget > 0.70f)
+			_heldStuckTimer += dt;
+		else
+			_heldStuckTimer = 0.0f;
+
+		if ((blockedByWall && _heldStuckTimer >= 0.18f) || distToTarget > 1.4f || _heldStuckTimer >= 0.45f)
+		{
+			Transform3D recovered = new Transform3D(Basis.FromEuler(new Vector3(0.0f, _yaw, 0.0f)), safeTarget);
+			_heldBody.GlobalTransform = recovered;
+			PhysicsServer3D.BodySetState(_heldBody.GetRid(), PhysicsServer3D.BodyState.Transform, recovered);
+			PhysicsServer3D.BodySetState(_heldBody.GetRid(), PhysicsServer3D.BodyState.LinearVelocity, LinearVelocity);
+			PhysicsServer3D.BodySetState(_heldBody.GetRid(), PhysicsServer3D.BodyState.AngularVelocity, Vector3.Zero);
+			_heldStuckTimer = 0.0f;
+			return;
+		}
+
+		// Apply spring pull near the top handle so the lantern naturally swings like a pendulum when moving
+		Vector3 handleOffset = _heldBody.GlobalTransform.Basis.Y * 0.11f;
+		Vector3 handleWorldPos = _heldBody.GlobalPosition + handleOffset;
+		Vector3 targetHandlePos = safeTarget + Vector3.Up * 0.11f;
+		Vector3 toTarget = targetHandlePos - handleWorldPos;
+		Vector3 relVel = _heldBody.LinearVelocity - LinearVelocity;
+
+		float bodyMass = Mathf.Max(_heldBody.Mass, 0.1f);
+		Vector3 force = (toTarget * 115.0f - relVel * 14.0f + Vector3.Up * 9.8f) * bodyMass;
+		if (force.Length() > MaxGrabForce)
+			force = force.Normalized() * MaxGrabForce;
+
+		_heldBody.ApplyForce(force, handleOffset);
+		_heldBody.AngularVelocity *= 0.88f;
 	}
 
 	// Dedicated hold logic for the flashlight so it aims where you look and slips cleanly around tight corners
@@ -1395,6 +1787,12 @@ public partial class Player3d : RigidBody3D
 		{
 			aimBasis = aimBasis * Basis.FromEuler(new Vector3(Mathf.DegToRad(-24.0f), Mathf.DegToRad(36.0f), 0.0f));
 		}
+		if (_needs != null)
+		{
+			_needs.GetHandTremorAngles(out float tremorPitch, out float tremorYaw);
+			if (Mathf.Abs(tremorPitch) > 0.0001f || Mathf.Abs(tremorYaw) > 0.0001f)
+				aimBasis = aimBasis * Basis.FromEuler(new Vector3(tremorPitch, tremorYaw, 0.0f));
+		}
 		Quaternion targetRot = aimBasis.GetRotationQuaternion();
 		Quaternion currentRot = _heldBody.GlobalTransform.Basis.GetRotationQuaternion();
 		Quaternion deltaRot = targetRot * currentRot.Inverse();
@@ -1418,7 +1816,12 @@ public partial class Player3d : RigidBody3D
 	{
 		var spaceState = GetWorld3D().DirectSpaceState;
 		var query = PhysicsRayQueryParameters3D.Create(from, idealTarget);
-		query.Exclude = new Godot.Collections.Array<Rid> { GetRid(), _heldBody.GetRid() };
+		var exclude = new Godot.Collections.Array<Rid> { GetRid() };
+		if (_heldBody != null && IsInstanceValid(_heldBody))
+			exclude.Add(_heldBody.GetRid());
+		if (_chestItem != null && IsInstanceValid(_chestItem))
+			exclude.Add(_chestItem.GetRid());
+		query.Exclude = exclude;
 		var hit = spaceState.IntersectRay(query);
 		if (hit.Count > 0)
 		{
@@ -1434,7 +1837,12 @@ public partial class Player3d : RigidBody3D
 	{
 		var spaceState = GetWorld3D().DirectSpaceState;
 		var query = PhysicsRayQueryParameters3D.Create(from, to);
-		query.Exclude = new Godot.Collections.Array<Rid> { GetRid(), _heldBody.GetRid() };
+		var exclude = new Godot.Collections.Array<Rid> { GetRid() };
+		if (_heldBody != null && IsInstanceValid(_heldBody))
+			exclude.Add(_heldBody.GetRid());
+		if (_chestItem != null && IsInstanceValid(_chestItem))
+			exclude.Add(_chestItem.GetRid());
+		query.Exclude = exclude;
 		return spaceState.IntersectRay(query).Count > 0;
 	}
 
@@ -1443,6 +1851,8 @@ public partial class Player3d : RigidBody3D
 		if (_heldBody != null && IsInstanceValid(_heldBody))
 		{
 			RemoveCollisionExceptionWith(_heldBody);
+			if (HasChestItem)
+				_heldBody.RemoveCollisionExceptionWith(_chestItem);
 		}
 		_heldBody = null;
 		_heldStuckTimer = 0.0f;
@@ -1456,7 +1866,8 @@ public partial class Player3d : RigidBody3D
 
 		Vector3 forward = -_camera.GlobalTransform.Basis.Z;
 		float bodyMass = Mathf.Max(_heldBody.Mass, 0.05f);
-		float throwSpeed = Mathf.Clamp(ThrowImpulse / Mathf.Sqrt(bodyMass), 4.5f, 11.5f);
+		float needsMult = _needs != null ? _needs.GetThrowImpulseMultiplier() : 1.0f;
+		float throwSpeed = Mathf.Clamp(ThrowImpulse / Mathf.Sqrt(bodyMass), 4.5f, 11.5f) * needsMult;
 		_heldBody.ApplyCentralImpulse(forward * throwSpeed * bodyMass);
 		ReleaseGrabbedBody();
 	}
