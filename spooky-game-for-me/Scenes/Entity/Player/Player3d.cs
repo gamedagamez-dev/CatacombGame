@@ -95,11 +95,14 @@ public partial class Player3d : RigidBody3D
 	public bool IsNoclip => _isNoclip;
 	public bool IsFullbright => _isFullbright;
 	public bool IsSatchelOpen => _satchel != null && _satchel.IsOpen;
+	public bool IsNotebookOpen => _notebook != null && _notebook.IsOpen;
+	public bool IsCheckingSelf => _needs != null && _needs.IsCheckingSelf;
+	public PlayerNeeds Needs => _needs;
 	public bool HasChestItem => _chestItem != null && IsInstanceValid(_chestItem);
 	public bool HasChestFlashlight => _chestItem is Flashlight && IsInstanceValid(_chestItem);
 	public RigidBody3D ChestItem => HasChestItem ? _chestItem : null;
 	public RigidBody3D HeldBody => _heldBody;
-	public bool CanGrabTarget => _heldBody == null && !_isNoclip && !IsSatchelOpen && _grabRay != null && _grabRay.IsColliding() && _grabRay.GetCollider() is RigidBody3D body && body != this;
+	public bool CanGrabTarget => _heldBody == null && !_isNoclip && !IsSatchelOpen && !IsNotebookOpen && _grabRay != null && _grabRay.IsColliding() && _grabRay.GetCollider() is RigidBody3D body && body != this;
 
 	private Node3D _head;
 	private Camera3D _camera;
@@ -110,6 +113,8 @@ public partial class Player3d : RigidBody3D
 	private RayCast3D _grabRay;
 	private Marker3D _grabTarget;
 	private PlayerSatchel _satchel;
+	private PlayerNotebook _notebook;
+	private PlayerNeeds _needs;
 
 	private float _yaw;
 	private float _pitch;
@@ -193,6 +198,8 @@ public partial class Player3d : RigidBody3D
 		_grabRay = GetNode<RayCast3D>("Head/Camera3D/GrabRay");
 		_grabTarget = GetNode<Marker3D>("Head/Camera3D/GrabTarget");
 		_satchel = GetNodeOrNull<PlayerSatchel>("Head/Camera3D/PlayerSatchel");
+		_notebook = GetNodeOrNull<PlayerNotebook>("Head/Camera3D/PlayerNotebook");
+		_needs = GetNodeOrNull<PlayerNeeds>("PlayerNeeds");
 
 		_chestPocketMount = new Node3D
 		{
@@ -235,6 +242,7 @@ public partial class Player3d : RigidBody3D
 		if (_isNoclip)
 		{
 			CloseSatchel();
+			CloseNotebook();
 			ReleaseGrabbedBody();
 			Freeze = true;
 			_collisionShape.Disabled = true;
@@ -373,7 +381,18 @@ public partial class Player3d : RigidBody3D
 
 		if (@event.IsActionPressed("toggle_satchel") && _satchel != null)
 		{
+			if (!_satchel.IsOpen)
+				CloseNotebook();
 			_satchel.Toggle();
+			GetViewport().SetInputAsHandled();
+			return;
+		}
+
+		if (@event.IsActionPressed("toggle_notebook") && _notebook != null)
+		{
+			if (!_notebook.IsOpen)
+				CloseSatchel();
+			_notebook.Toggle();
 			GetViewport().SetInputAsHandled();
 			return;
 		}
@@ -500,11 +519,13 @@ public partial class Player3d : RigidBody3D
 		if (_stanceTransitionTimer > 0.0f && _stance == PlayerStance.Prone)
 			targetSpeed *= 0.65f;
 
-		// Keep movement deliberate while leaning out around a corner or rummaging in the satchel
+		// Keep movement deliberate while leaning out around a corner, checking yourself, or reading/rummaging
 		if (Mathf.Abs(_peekFactor) > 0.1f)
 			targetSpeed *= 0.72f;
 		if (IsSatchelOpen)
 			targetSpeed *= 0.55f;
+		if (IsNotebookOpen || IsCheckingSelf)
+			targetSpeed *= 0.65f;
 
 		Vector3 currentVel = state.LinearVelocity;
 		Vector3 horizontalVel = new Vector3(currentVel.X, 0.0f, currentVel.Z);
@@ -751,7 +772,7 @@ public partial class Player3d : RigidBody3D
 	{
 		Vector2 inputDir = Input.GetVector("move_left", "move_right", "move_forward", "move_backward");
 		bool moving = inputDir.LengthSquared() > 0.01f;
-		bool wantsSprint = Input.IsActionPressed("sprint") && moving && _stance == PlayerStance.Standing && _isGrounded && Mathf.Abs(_peekFactor) < 0.15f && !IsSatchelOpen;
+		bool wantsSprint = Input.IsActionPressed("sprint") && moving && _stance == PlayerStance.Standing && _isGrounded && Mathf.Abs(_peekFactor) < 0.15f && !IsSatchelOpen && !IsNotebookOpen && !IsCheckingSelf;
 
 		// Once fully winded, force a short recovery to 25% before sprinting is allowed again
 		if (_exhausted && _stamina >= MaxStamina * 0.25f)
@@ -877,6 +898,13 @@ public partial class Player3d : RigidBody3D
 		headPos.Y = Mathf.Lerp(headPos.Y, targetBaseY + bobOffsetY + transitionOffsetY, heightLerpSpeed * 1.45f * dt);
 		headPos.X = Mathf.Lerp(headPos.X, bobOffsetX + transitionOffsetX, 12.0f * dt);
 		_head.Position = headPos;
+
+		if (_needs != null)
+		{
+			_needs.GetPassiveCameraOffsets(out float needsPitch, out float needsRoll);
+			targetPitchShake += needsPitch;
+			targetRollShake += needsRoll;
+		}
 
 		_camPitchOffset = Mathf.Lerp(_camPitchOffset, targetPitchShake, 14.0f * dt);
 		_camRollOffset = Mathf.Lerp(_camRollOffset, targetRollShake, 14.0f * dt);
@@ -1004,6 +1032,11 @@ public partial class Player3d : RigidBody3D
 	public void CloseSatchel()
 	{
 		_satchel?.SetOpen(false);
+	}
+
+	public void CloseNotebook()
+	{
+		_notebook?.SetOpen(false);
 	}
 
 	// Single-button chest pocket action (R key or clicking the chest pad beside the open satchel):
@@ -1141,6 +1174,20 @@ public partial class Player3d : RigidBody3D
 				if (toSatchel.LengthSquared() > 0.001f)
 				{
 					Basis lookBasis = Basis.LookingAt(toSatchel, _camera.GlobalTransform.Basis.Y);
+					Quaternion currQ = _chestPocketMount.GlobalTransform.Basis.GetRotationQuaternion();
+					Quaternion targetQ = lookBasis.GetRotationQuaternion();
+					_chestPocketMount.GlobalBasis = new Basis(currQ.Slerp(targetQ, lerpT));
+				}
+			}
+			else if (IsNotebookOpen && _notebook != null)
+			{
+				// Angle the chest flashlight gently onto the open field notebook pages
+				Vector3 targetWorldPos = _camera.ToGlobal(new Vector3(-0.20f, 0.10f, -0.22f));
+				Vector3 toPages = (_notebook.GlobalPosition - targetWorldPos).Normalized();
+				_chestPocketMount.GlobalPosition = _chestPocketMount.GlobalPosition.Lerp(targetWorldPos, lerpT);
+				if (toPages.LengthSquared() > 0.001f)
+				{
+					Basis lookBasis = Basis.LookingAt(toPages, _camera.GlobalTransform.Basis.Y);
 					Quaternion currQ = _chestPocketMount.GlobalTransform.Basis.GetRotationQuaternion();
 					Quaternion targetQ = lookBasis.GetRotationQuaternion();
 					_chestPocketMount.GlobalBasis = new Basis(currQ.Slerp(targetQ, lerpT));
@@ -1295,7 +1342,7 @@ public partial class Player3d : RigidBody3D
 		// inward so its beam illuminates the open bag's contents.
 		Vector3 idealHoldWorld = IsSatchelOpen
 			? _camera.ToGlobal(new Vector3(0.32f, 0.06f, -0.42f))
-			: _grabTarget.GlobalPosition;
+			: (IsNotebookOpen ? _camera.ToGlobal(new Vector3(0.26f, 0.08f, -0.26f)) : _grabTarget.GlobalPosition);
 		Vector3 safeTarget = GetSafeHoldPosition(camPos, idealHoldWorld, 0.18f);
 		float distToTarget = _heldBody.GlobalPosition.DistanceTo(safeTarget);
 		bool blockedByWall = IsLineBlocked(camPos, _heldBody.GlobalPosition);
@@ -1334,11 +1381,15 @@ public partial class Player3d : RigidBody3D
 
 		_heldBody.ApplyCentralForce(force);
 
-		// Shortest-arc quaternion steering so the beam tracks the camera (or tilts into the open satchel)
+		// Shortest-arc quaternion steering so the beam tracks the camera (or tilts onto the open satchel/notebook)
 		Basis aimBasis = _camera.GlobalTransform.Basis;
 		if (IsSatchelOpen)
 		{
 			aimBasis = aimBasis * Basis.FromEuler(new Vector3(Mathf.DegToRad(-28.0f), Mathf.DegToRad(34.0f), 0.0f));
+		}
+		else if (IsNotebookOpen)
+		{
+			aimBasis = aimBasis * Basis.FromEuler(new Vector3(Mathf.DegToRad(-24.0f), Mathf.DegToRad(36.0f), 0.0f));
 		}
 		Quaternion targetRot = aimBasis.GetRotationQuaternion();
 		Quaternion currentRot = _heldBody.GlobalTransform.Basis.GetRotationQuaternion();
