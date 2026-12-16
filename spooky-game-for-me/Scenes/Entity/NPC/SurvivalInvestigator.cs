@@ -1061,6 +1061,8 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 		}
 	}
 
+	protected override RigidBody3D GetRightHandHeldItem() => ActiveLightBody;
+
 	protected override Knife GetEquippedKnife()
 	{
 		for (int i = 0; i < _satchel.Count; i++)

@@ -74,6 +74,15 @@ public partial class Player3d : RigidBody3D
 	[Export] public float MaxGrabDistance = 2.5f;
 	[Export] public float HeldItemAlignSpeed = 14.0f;
 
+	[ExportGroup("Combat & Hands")]
+	[Export] public float PunchDamage = 14.0f;
+	[Export] public float PunchCooldown = 0.48f;
+	[Export] public float PunchDuration = 0.26f;
+	[Export] public float PunchReach = 0.95f;
+	[Export] public float PunchHandRadius = 0.055f;
+	[Export] public float ItemSwingDuration = 0.28f;
+	[Export] public float ItemSwingCooldown = 0.52f;
+
 	[ExportGroup("Footstep Acoustics")]
 	[Export] public AudioStream FootstepSound;
 	[Export] public float WalkStrideDistance = 1.65f;
@@ -196,6 +205,17 @@ public partial class Player3d : RigidBody3D
 	private RigidBody3D _chestItem;
 	private float _chestStuckTimer;
 
+	// Jolt physics-driven first-person hands and melee/punch state
+	private PhysicsHand _rightHand;
+	private PhysicsHand _leftHand;
+	private float _punchTimer;
+	private float _punchCooldownTimer;
+	private bool _punchUsesLeftHand;
+	private bool _punchImpulseFired;
+	private float _itemSwingTimer;
+	private float _itemSwingCooldownTimer;
+	private AudioStream _punchImpactSound;
+
 	public override void _Ready()
 	{
 		// Lock rotation so the physics capsule stays upright; keep contacts active for wall-sliding
@@ -228,6 +248,9 @@ public partial class Player3d : RigidBody3D
 		{
 			FootstepSound = ResourceLoader.Load<AudioStream>("res://Assets/SoundAssets/Footstep.ogg");
 		}
+		_punchImpactSound = FootstepSound;
+
+		BuildHandSpheres();
 
 		_stamina = MaxStamina;
 		_yaw = Rotation.Y;
@@ -248,6 +271,11 @@ public partial class Player3d : RigidBody3D
 		PhysicsServer3D.BodySetState(GetRid(), PhysicsServer3D.BodyState.Transform, targetTransform);
 		PhysicsServer3D.BodySetState(GetRid(), PhysicsServer3D.BodyState.LinearVelocity, Vector3.Zero);
 		PhysicsServer3D.BodySetState(GetRid(), PhysicsServer3D.BodyState.AngularVelocity, Vector3.Zero);
+		if (_camera != null)
+		{
+			_rightHand?.TeleportTo(_camera.ToGlobal(new Vector3(0.24f, -0.22f, -0.34f)), Vector3.Zero);
+			_leftHand?.TeleportTo(_camera.ToGlobal(new Vector3(-0.24f, -0.22f, -0.34f)), Vector3.Zero);
+		}
 	}
 
 	// Debug free-cam flight (N key) for inspecting generated catacomb layouts
@@ -409,18 +437,10 @@ public partial class Player3d : RigidBody3D
 
 		if (_isResting)
 		{
-			if (@event.IsActionPressed("use_item"))
+			if (@event.IsActionPressed("use_offhand"))
 			{
-				if (_chestItem is Flashlight chestLight && IsInstanceValid(chestLight))
-				{
-					chestLight.Toggle();
+				if (TryUseOffhandItem())
 					return;
-				}
-				if (_chestItem is OilLantern chestLantern && IsInstanceValid(chestLantern))
-				{
-					chestLantern.Toggle();
-					return;
-				}
 			}
 
 			if (@event.IsActionPressed("interact") || @event.IsActionPressed("jump") ||
@@ -489,22 +509,26 @@ public partial class Player3d : RigidBody3D
 			else if (!TryGrabBody())
 				TryStartResting();
 		}
+		else if (@event.IsActionPressed("use_offhand"))
+		{
+			TryUseOffhandItem();
+		}
 		else if (@event.IsActionPressed("use_item"))
 		{
-			if (_heldBody is Flashlight heldFlashlight)
+			if (_heldBody == null || !IsInstanceValid(_heldBody))
+				TryPunch();
+			else if (_heldBody is Knife heldKnife)
+				heldKnife.TryAttackByPlayer(this);
+			else if (_heldBody is Flashlight heldFlashlight)
 				heldFlashlight.Toggle();
 			else if (_heldBody is OilLantern heldLantern)
 				heldLantern.Toggle();
-			else if (_heldBody is Knife heldKnife)
-				heldKnife.TryAttackByPlayer(this);
 			else if (_heldBody is ConsumableItem heldConsumable)
 				heldConsumable.Consume(this);
 			else if (_heldBody is FuelSupplyItem heldFuel)
 				heldFuel.TryUse(this);
-			else if (_chestItem is Flashlight chestFlashlight && IsInstanceValid(chestFlashlight))
-				chestFlashlight.Toggle();
-			else if (_chestItem is OilLantern chestLantern && IsInstanceValid(chestLantern))
-				chestLantern.Toggle();
+			else
+				TrySwingHeldItem();
 		}
 		else if (@event.IsActionPressed("throw") && _heldBody != null)
 		{
@@ -530,6 +554,7 @@ public partial class Player3d : RigidBody3D
 
 		if (_isNoclip)
 		{
+			SetHandSpheresVisible(false);
 			UpdateNoclip(dt);
 			return;
 		}
@@ -539,6 +564,7 @@ public partial class Player3d : RigidBody3D
 			_shakeClock += dt;
 			UpdateResting(dt);
 			UpdateChestItem(dt);
+			UpdateHandSpheres(dt);
 			return;
 		}
 
@@ -552,6 +578,7 @@ public partial class Player3d : RigidBody3D
 		UpdateFootstepAcoustics(dt);
 		UpdateGrabbedBody(dt);
 		UpdateChestItem(dt);
+		UpdateCombatAndHands(dt);
 	}
 
 	private void UpdateNoclip(float dt)
@@ -1689,7 +1716,18 @@ public partial class Player3d : RigidBody3D
 			return;
 		}
 
-		Vector3 safeTarget = GetSafeHoldPosition(_camera.GlobalPosition, _grabTarget.GlobalPosition, 0.14f);
+		bool swinging = _itemSwingTimer > 0.0f;
+		Vector3 idealTarget = _grabTarget.GlobalPosition;
+		if (swinging)
+		{
+			float swingProgress = 1.0f - (_itemSwingTimer / Mathf.Max(ItemSwingDuration, 0.01f));
+			float swingArc = Mathf.Sin(swingProgress * Mathf.Pi);
+			idealTarget += (-_camera.GlobalTransform.Basis.Z) * (swingArc * 0.68f)
+				- _camera.GlobalTransform.Basis.X * (swingArc * 0.14f);
+		}
+
+		// Clamp only against world walls during a melee swing so the prop drives into NPCs on layer 4
+		Vector3 safeTarget = GetSafeHoldPosition(_camera.GlobalPosition, idealTarget, 0.14f, swinging ? 1u : uint.MaxValue);
 		if (_heldBody.GlobalPosition.DistanceTo(safeTarget) > 3.2f)
 		{
 			ReleaseGrabbedBody();
@@ -1699,11 +1737,12 @@ public partial class Player3d : RigidBody3D
 		// Mass-scaled critically damped steering: prevents lightweight props (like tin cans) from
 		// overshooting and exploding while heavy props still feel limited by MaxGrabForce
 		Vector3 toTarget = safeTarget - _heldBody.GlobalPosition;
-		Vector3 desiredVel = LinearVelocity + toTarget * 14.0f;
+		Vector3 desiredVel = LinearVelocity + toTarget * (swinging ? 24.0f : 14.0f);
 		Vector3 velError = desiredVel - _heldBody.LinearVelocity;
-		Vector3 accel = velError * (0.35f / Mathf.Max(dt, 0.008f));
-		if (accel.Length() > 55.0f)
-			accel = accel.Normalized() * 55.0f;
+		Vector3 accel = velError * ((swinging ? 0.55f : 0.35f) / Mathf.Max(dt, 0.008f));
+		float maxAccel = swinging ? 85.0f : 55.0f;
+		if (accel.Length() > maxAccel)
+			accel = accel.Normalized() * maxAccel;
 
 		float bodyMass = Mathf.Max(_heldBody.Mass, 0.02f);
 		Vector3 force = (accel + Vector3.Up * 9.8f) * bodyMass;
@@ -1934,6 +1973,220 @@ public partial class Player3d : RigidBody3D
 		_heldStuckTimer = 0.0f;
 	}
 
+	// Uses whatever item is currently carried in the offhand/chest slot (bound to H)
+	private bool TryUseOffhandItem()
+	{
+		if (!HasChestItem)
+			return false;
+
+		if (_chestItem is Flashlight chestLight)
+		{
+			chestLight.Toggle();
+			return true;
+		}
+		if (_chestItem is OilLantern chestLantern)
+		{
+			chestLantern.Toggle();
+			return true;
+		}
+		if (_chestItem is ConsumableItem chestConsumable)
+		{
+			return chestConsumable.Consume(this);
+		}
+		if (_chestItem is FuelSupplyItem chestFuel)
+		{
+			return chestFuel.TryUse(this);
+		}
+		if (_chestItem is Knife chestKnife)
+		{
+			return chestKnife.TryAttackByPlayer(this);
+		}
+		return false;
+	}
+
+	private void TryPunch()
+	{
+		if (_punchCooldownTimer > 0.0f || IsIncapacitated)
+			return;
+
+		// Punch with the empty right hand if holding an offhand item; otherwise alternate left/right
+		_punchUsesLeftHand = !HasChestItem && !_punchUsesLeftHand;
+		_punchTimer = PunchDuration;
+		_punchCooldownTimer = PunchCooldown;
+		_punchImpulseFired = false;
+
+		AcousticSystem.Instance?.EmitSound(
+			_camera.GlobalPosition,
+			0.18f,
+			6.0f,
+			AcousticSoundType.Footstep,
+			this,
+			_punchImpactSound,
+			1.35f,
+			1.55f,
+			-13.0f
+		);
+	}
+
+	private void TrySwingHeldItem()
+	{
+		if (_heldBody == null || !IsInstanceValid(_heldBody) || _itemSwingCooldownTimer > 0.0f || IsIncapacitated)
+			return;
+
+		_itemSwingTimer = ItemSwingDuration;
+		_itemSwingCooldownTimer = ItemSwingCooldown;
+
+		ThrownImpactDamage.Arm(_heldBody, this, isMeleeSwing: true, windowSeconds: ItemSwingDuration + 0.08f);
+
+		// Drive an immediate forward physics pulse into the held object
+		Vector3 forward = -_camera.GlobalTransform.Basis.Z;
+		float mass = Mathf.Max(_heldBody.Mass, 0.08f);
+		_heldBody.ApplyCentralImpulse(forward * Mathf.Clamp(5.2f / Mathf.Sqrt(mass), 3.4f, 8.5f) * mass);
+	}
+
+	private void BuildHandSpheres()
+	{
+		if (_camera == null)
+			return;
+
+		Color handColor = new Color(0.76f, 0.68f, 0.62f);
+
+		_rightHand = new PhysicsHand { Name = "RightPhysicsHand" };
+		AddChild(_rightHand);
+		_rightHand.Configure(this, this, PunchHandRadius, 1.4f, handColor, castShadow: false, canHitNpcs: true, canHitPlayer: false, impactSound: _punchImpactSound);
+
+		_leftHand = new PhysicsHand { Name = "LeftPhysicsHand" };
+		AddChild(_leftHand);
+		_leftHand.Configure(this, this, PunchHandRadius, 1.4f, handColor, castShadow: false, canHitNpcs: true, canHitPlayer: false, impactSound: _punchImpactSound);
+
+		_rightHand.AddCollisionExceptionWith(_leftHand);
+		_rightHand.TeleportTo(_camera.ToGlobal(new Vector3(0.24f, -0.22f, -0.34f)), Vector3.Zero);
+		_leftHand.TeleportTo(_camera.ToGlobal(new Vector3(-0.24f, -0.22f, -0.34f)), Vector3.Zero);
+	}
+
+	private void SetHandSpheresVisible(bool visible)
+	{
+		if (_rightHand != null && IsInstanceValid(_rightHand))
+			_rightHand.SetActive(visible);
+		if (_leftHand != null && IsInstanceValid(_leftHand))
+			_leftHand.SetActive(visible);
+	}
+
+	private void UpdateCombatAndHands(float dt)
+	{
+		if (_punchCooldownTimer > 0.0f)
+			_punchCooldownTimer = Mathf.Max(0.0f, _punchCooldownTimer - dt);
+		if (_itemSwingCooldownTimer > 0.0f)
+			_itemSwingCooldownTimer = Mathf.Max(0.0f, _itemSwingCooldownTimer - dt);
+		if (_itemSwingTimer > 0.0f)
+			_itemSwingTimer = Mathf.Max(0.0f, _itemSwingTimer - dt);
+
+		if (_punchTimer > 0.0f)
+		{
+			_punchTimer = Mathf.Max(0.0f, _punchTimer - dt);
+			float progress = 1.0f - (_punchTimer / Mathf.Max(PunchDuration, 0.01f));
+			if (progress >= 0.18f && !_punchImpulseFired)
+			{
+				_punchImpulseFired = true;
+				PhysicsHand activeHand = _punchUsesLeftHand ? _leftHand : _rightHand;
+				if (activeHand != null && IsInstanceValid(activeHand))
+				{
+					activeHand.ArmPunch(PunchDamage, baseInjury: 0.10f, windowSeconds: PunchDuration * 0.72f, minImpactSpeed: 1.8f);
+					activeHand.LaunchPunchImpulse(-_camera.GlobalTransform.Basis.Z, speed: 9.2f);
+				}
+			}
+		}
+
+		UpdateHandSpheres(dt);
+	}
+
+	private void UpdateHandSpheres(float dt)
+	{
+		if (_rightHand == null || _leftHand == null)
+			return;
+
+		bool showHands = !_isNoclip && !IsIncapacitated;
+		SetHandSpheresVisible(showHands);
+		if (!showHands)
+			return;
+
+		bool hasHeld = _heldBody != null && IsInstanceValid(_heldBody);
+		_rightHand.SetIgnoredItem(hasHeld ? _heldBody : null);
+		_leftHand.SetIgnoredItem(HasChestItem ? _chestItem : null);
+
+		float idleBob = Mathf.Sin(_shakeClock * 2.2f) * 0.006f;
+
+		// Right physics hand: moves as one unit with held item's physics body, or runs free Jolt spring/punch physics
+		if (hasHeld)
+		{
+			_rightHand.AttachToHeldItem(_heldBody, GetItemLocalGripOffset(_heldBody));
+		}
+		else
+		{
+			bool rightPunching = _punchTimer > 0.0f && !_punchUsesLeftHand;
+			Vector3 rightWorldTarget = rightPunching
+				? _camera.ToGlobal(EvaluatePunchHandLocalPos(isLeft: false))
+				: _camera.ToGlobal(new Vector3(0.24f, -0.22f + idleBob, -0.34f));
+			_rightHand.DriveToward(
+				rightWorldTarget,
+				LinearVelocity,
+				dt,
+				stiffness: rightPunching ? 340.0f : 200.0f,
+				damping: 24.0f,
+				maxAccel: rightPunching ? 260.0f : 140.0f,
+				maxSnapDist: 1.35f
+			);
+		}
+
+		// Left physics hand: moves as one unit with offhand/chest item's physics body, or runs free Jolt spring/punch physics
+		if (HasChestItem)
+		{
+			_leftHand.AttachToHeldItem(_chestItem, GetItemLocalGripOffset(_chestItem));
+		}
+		else
+		{
+			bool leftPunching = _punchTimer > 0.0f && _punchUsesLeftHand;
+			Vector3 leftWorldTarget = leftPunching
+				? _camera.ToGlobal(EvaluatePunchHandLocalPos(isLeft: true))
+				: _camera.ToGlobal(new Vector3(-0.24f, -0.22f - idleBob, -0.34f));
+			_leftHand.DriveToward(
+				leftWorldTarget,
+				LinearVelocity,
+				dt,
+				stiffness: leftPunching ? 340.0f : 200.0f,
+				damping: 24.0f,
+				maxAccel: leftPunching ? 260.0f : 140.0f,
+				maxSnapDist: 1.35f
+			);
+		}
+	}
+
+	private static Vector3 GetItemLocalGripOffset(RigidBody3D item)
+	{
+		if (item is OilLantern)
+			return new Vector3(0.0f, 0.145f, 0.0f);
+		if (item is Flashlight)
+			return new Vector3(0.0f, -0.01f, 0.04f);
+		if (item is Knife)
+			return new Vector3(0.0f, -0.01f, 0.06f);
+		return new Vector3(0.0f, -0.02f, 0.0f);
+	}
+
+	private Vector3 EvaluatePunchHandLocalPos(bool isLeft)
+	{
+		float sign = isLeft ? -1.0f : 1.0f;
+		float progress = 1.0f - (_punchTimer / Mathf.Max(PunchDuration, 0.01f));
+		Vector3 rest = new Vector3(sign * 0.24f, -0.22f, -0.34f);
+		Vector3 windup = new Vector3(sign * 0.28f, -0.24f, -0.20f);
+		Vector3 extended = new Vector3(sign * 0.06f, -0.10f, -PunchReach);
+
+		if (progress < 0.18f)
+			return rest.Lerp(windup, progress / 0.18f);
+		if (progress < 0.52f)
+			return windup.Lerp(extended, (progress - 0.18f) / 0.34f);
+		return extended.Lerp(rest, (progress - 0.52f) / 0.48f);
+	}
+
 	// Scales throw speed by mass so light items arc cleanly down hallways while heavy props feel weighty
 	private void ThrowGrabbedBody()
 	{
@@ -1942,6 +2195,8 @@ public partial class Player3d : RigidBody3D
 
 		if (_heldBody is Knife thrownKnife)
 			thrownKnife.NotifyThrownBy(this);
+		else
+			ThrownImpactDamage.Arm(_heldBody, this, isMeleeSwing: false, windowSeconds: 2.2f);
 
 		Vector3 forward = -_camera.GlobalTransform.Basis.Z;
 		float bodyMass = Mathf.Max(_heldBody.Mass, 0.05f);

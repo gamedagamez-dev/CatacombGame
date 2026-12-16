@@ -78,6 +78,8 @@ public partial class ConsumableItem : RigidBody3D, IAiValuableItem
 		{
 			if (player.HeldBody == this)
 				player.DetachHeldBodyForStow();
+			else if (player.ChestItem == this)
+				player.ClearChestItemForConsume();
 			QueueFree();
 		}
 

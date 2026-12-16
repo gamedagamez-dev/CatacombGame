@@ -225,6 +225,11 @@ public partial class NoiseInvestigator : CharacterBody3D
 	protected float _alertness = 1.0f;
 	private float _alertnessHoldTimer;
 	private float _meleeCooldownTimer;
+	private float _attackAnimTimer;
+	private bool _attackStrikeApplied;
+	private Node3D _pendingAttackTarget;
+	private PhysicsHand _rightHand;
+	private PhysicsHand _leftHand;
 	private float _fearTrauma;
 	private float _fleeCalmTimer;
 	private float _fleeRepathTimer;
@@ -298,6 +303,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 		}
 
 		SpawnCarriedLantern();
+		BuildHandSpheres();
 
 		if (AcousticSystem.Instance != null)
 		{
@@ -463,6 +469,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 		MoveAndSlide();
 
 		UpdateCarriedLantern(dt);
+		UpdateHandSpheresAndAttack(dt);
 
 		UpdateStuckRecovery(dt);
 		UpdateFootsteps(dt);
@@ -1366,34 +1373,154 @@ public partial class NoiseInvestigator : CharacterBody3D
 		QueueFree();
 	}
 
+	private void BuildHandSpheres()
+	{
+		Color handColor = new Color(0.62f, 0.59f, 0.54f);
+
+		_rightHand = new PhysicsHand { Name = "RightPhysicsHand" };
+		AddChild(_rightHand);
+		_rightHand.Configure(this, this, 0.072f, 2.0f, handColor, castShadow: true, canHitNpcs: true, canHitPlayer: true, impactSound: FootstepSound);
+
+		_leftHand = new PhysicsHand { Name = "LeftPhysicsHand" };
+		AddChild(_leftHand);
+		_leftHand.Configure(this, this, 0.072f, 2.0f, handColor, castShadow: true, canHitNpcs: true, canHitPlayer: true, impactSound: FootstepSound);
+
+		_rightHand.AddCollisionExceptionWith(_leftHand);
+		if (_carriedLantern != null && IsInstanceValid(_carriedLantern))
+			_rightHand.SetIgnoredItem(_carriedLantern);
+
+		Vector3 leftRestLocal = new Vector3(-_handStandingLocalPos.X, _handStandingLocalPos.Y - 0.04f, _handStandingLocalPos.Z + 0.06f);
+		_rightHand.TeleportTo(ToGlobal(_handStandingLocalPos), Vector3.Zero);
+		_leftHand.TeleportTo(ToGlobal(leftRestLocal), Vector3.Zero);
+	}
+
+	protected virtual RigidBody3D GetRightHandHeldItem() => _carriedLantern;
+
+	private void UpdateHandSpheresAndAttack(float dt)
+	{
+		const float attackDuration = 0.44f;
+		const float strikeTime = 0.18f;
+
+		if (_rightHand != null && IsInstanceValid(_rightHand))
+		{
+			RigidBody3D rightItem = GetRightHandHeldItem();
+			bool hasRightItem = rightItem != null && IsInstanceValid(rightItem);
+			_rightHand.SetIgnoredItem(hasRightItem ? rightItem : null);
+
+			if (hasRightItem)
+			{
+				Vector3 localGrip = rightItem is OilLantern
+					? new Vector3(0.0f, 0.145f, 0.0f)
+					: (rightItem is Flashlight ? new Vector3(0.0f, -0.01f, 0.04f) : Vector3.Zero);
+				_rightHand.AttachToHeldItem(rightItem, localGrip);
+			}
+			else
+			{
+				Vector3 rightLocal = _lanternHandAnchor != null ? _lanternHandAnchor.Position : _lanternAnchorBaseLocalPos;
+				_rightHand.DriveToward(ToGlobal(rightLocal), Velocity, dt, stiffness: 185.0f, damping: 20.0f, maxAccel: 145.0f, maxSnapDist: 1.5f);
+			}
+		}
+
+		Vector3 leftRestLocal = new Vector3(-_lanternAnchorBaseLocalPos.X, _lanternAnchorBaseLocalPos.Y - 0.04f, _lanternAnchorBaseLocalPos.Z + 0.06f);
+		Vector3 leftTargetWorld = ToGlobal(leftRestLocal);
+		bool isPunching = false;
+
+		if (_attackAnimTimer > 0.0f)
+		{
+			_attackAnimTimer = Mathf.Max(0.0f, _attackAnimTimer - dt);
+			float elapsed = attackDuration - _attackAnimTimer;
+			isPunching = true;
+
+			if (elapsed < strikeTime)
+			{
+				// Clear wind-up pulling the physics fist back & up so the player can read and dodge the punch
+				float w = elapsed / strikeTime;
+				leftTargetWorld = ToGlobal(leftRestLocal + new Vector3(-0.08f * w, 0.14f * w, 0.26f * w));
+			}
+			else
+			{
+				Vector3 aimTargetPos = (_pendingAttackTarget != null && IsInstanceValid(_pendingAttackTarget))
+					? _pendingAttackTarget.GlobalPosition + Vector3.Up * (_pendingAttackTarget is Player3d ? 0.15f : 1.0f)
+					: ToGlobal(leftRestLocal + new Vector3(0.22f, 0.05f, -0.78f));
+
+				if (!_attackStrikeApplied)
+				{
+					_attackStrikeApplied = true;
+					LaunchPendingMeleeStrike(aimTargetPos);
+				}
+
+				float strikePhase = (elapsed - strikeTime) / Mathf.Max(0.01f, attackDuration - strikeTime);
+				float punchCurve = strikePhase < 0.45f
+					? Mathf.Sin((strikePhase / 0.45f) * Mathf.Pi * 0.5f)
+					: Mathf.Cos(((strikePhase - 0.45f) / 0.55f) * Mathf.Pi * 0.5f);
+				Vector3 shoulderWorld = ToGlobal(leftRestLocal);
+				Vector3 punchDir = (aimTargetPos - shoulderWorld).Normalized();
+				if (punchDir.LengthSquared() < 0.001f)
+					punchDir = -GlobalTransform.Basis.Z;
+				leftTargetWorld = shoulderWorld + punchDir * (0.95f * punchCurve);
+			}
+
+			if (_attackAnimTimer <= 0.0f)
+			{
+				_pendingAttackTarget = null;
+				_attackStrikeApplied = false;
+			}
+		}
+
+		if (_leftHand != null && IsInstanceValid(_leftHand))
+		{
+			_leftHand.DriveToward(
+				leftTargetWorld,
+				Velocity,
+				dt,
+				stiffness: isPunching ? 320.0f : 165.0f,
+				damping: 22.0f,
+				maxAccel: isPunching ? 240.0f : 125.0f,
+				maxSnapDist: 1.55f
+			);
+		}
+	}
+
 	protected bool TryMeleeAttack(Node3D target)
 	{
-		if (IsDead || _meleeCooldownTimer > 0.0f || target == null || !IsInstanceValid(target))
+		if (IsDead || _meleeCooldownTimer > 0.0f || _attackAnimTimer > 0.0f || target == null || !IsInstanceValid(target))
 			return false;
 
 		Knife knife = GetEquippedKnife();
-		if (knife != null && IsInstanceValid(knife))
+		_pendingAttackTarget = target;
+		_attackAnimTimer = 0.44f;
+		_attackStrikeApplied = false;
+		_meleeCooldownTimer = (knife != null && IsInstanceValid(knife))
+			? Mathf.Max(MeleeAttackCooldown * 0.85f, knife.AttackCooldown)
+			: MeleeAttackCooldown;
+		return true;
+	}
+
+	private void LaunchPendingMeleeStrike(Vector3 aimTargetPos)
+	{
+		Node3D target = _pendingAttackTarget;
+		if (IsDead)
+			return;
+
+		Knife knife = GetEquippedKnife();
+		if (knife != null && IsInstanceValid(knife) && target != null && IsInstanceValid(target))
 		{
-			knife.ApplyAttackByNpc(this, target);
-			_meleeCooldownTimer = Mathf.Max(MeleeAttackCooldown * 0.85f, knife.AttackCooldown);
-			return true;
+			Vector3 toTarget = target.GlobalPosition - GlobalPosition;
+			toTarget.Y = 0.0f;
+			if (toTarget.Length() <= MeleeAttackRange + 0.30f && HasClearWorldRay(GetEyePosition(), target.GlobalPosition + Vector3.Up * 0.5f, target as CollisionObject3D))
+			{
+				knife.ApplyAttackByNpc(this, target);
+			}
+			return;
 		}
 
-		if (target is Player3d playerTarget)
+		if (_leftHand != null && IsInstanceValid(_leftHand))
 		{
-			playerTarget.Health?.TakeDamage(MeleeDamage, this, Name);
-			_meleeCooldownTimer = MeleeAttackCooldown;
-			return true;
+			Vector3 dir = aimTargetPos - _leftHand.GlobalPosition;
+			dir = dir.LengthSquared() > 0.001f ? dir.Normalized() : -GlobalTransform.Basis.Z;
+			_leftHand.ArmPunch(MeleeDamage, baseInjury: 0.16f, windowSeconds: 0.26f, minImpactSpeed: 1.5f);
+			_leftHand.LaunchPunchImpulse(dir, speed: 8.8f);
 		}
-
-		if (target is NoiseInvestigator otherNpc && !otherNpc.IsDead)
-		{
-			otherNpc.TakeDamage(MeleeDamage * 0.75f, this, isKnifeAttack: false, injuryDelta: 0.16f);
-			_meleeCooldownTimer = MeleeAttackCooldown;
-			return true;
-		}
-
-		return false;
 	}
 
 	private float GetArchetypeBaseFear()
