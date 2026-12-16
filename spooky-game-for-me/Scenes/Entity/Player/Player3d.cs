@@ -112,6 +112,7 @@ public partial class Player3d : RigidBody3D
 	public bool IsResting => _isResting;
 	public bool IsSatchelOpen => _satchel != null && _satchel.IsOpen;
 	public bool IsNotebookOpen => _notebook != null && _notebook.IsOpen;
+	public bool IsConsoleOpen => _console != null && _console.IsOpen;
 	public bool IsCheckingSelf => _needs != null && _needs.IsCheckingSelf;
 	public PlayerNeeds Needs => _needs;
 	public PlayerHealth Health => _health;
@@ -120,7 +121,7 @@ public partial class Player3d : RigidBody3D
 	public bool HasChestFlashlight => _chestItem is Flashlight && IsInstanceValid(_chestItem);
 	public RigidBody3D ChestItem => HasChestItem ? _chestItem : null;
 	public RigidBody3D HeldBody => _heldBody;
-	public bool CanGrabTarget => _heldBody == null && !_isNoclip && !_isResting && !IsIncapacitated && !IsSatchelOpen && !IsNotebookOpen && ((_grabRay != null && _grabRay.IsColliding() && _grabRay.GetCollider() is RigidBody3D body && body != this && body != _chestItem) || TryFindBedTarget() != null);
+	public bool CanGrabTarget => _heldBody == null && !_isNoclip && !_isResting && !IsIncapacitated && !IsSatchelOpen && !IsNotebookOpen && !IsConsoleOpen && ((_grabRay != null && _grabRay.IsColliding() && _grabRay.GetCollider() is RigidBody3D body && body != this && body != _chestItem) || TryFindBedTarget() != null);
 
 	private Node3D _head;
 	private Camera3D _camera;
@@ -132,6 +133,7 @@ public partial class Player3d : RigidBody3D
 	private Marker3D _grabTarget;
 	private PlayerSatchel _satchel;
 	private PlayerNotebook _notebook;
+	private DebugConsole _console;
 	private PlayerNeeds _needs;
 	private PlayerHealth _health;
 
@@ -235,6 +237,7 @@ public partial class Player3d : RigidBody3D
 		_grabTarget = GetNode<Marker3D>("Head/Camera3D/GrabTarget");
 		_satchel = GetNodeOrNull<PlayerSatchel>("Head/Camera3D/PlayerSatchel");
 		_notebook = GetNodeOrNull<PlayerNotebook>("Head/Camera3D/PlayerNotebook");
+		_console = GetNodeOrNull<DebugConsole>("DebugConsole");
 		_needs = GetNodeOrNull<PlayerNeeds>("PlayerNeeds");
 		_health = GetNodeOrNull<PlayerHealth>("PlayerHealth");
 		if (_health == null)
@@ -388,8 +391,16 @@ public partial class Player3d : RigidBody3D
 		}
 	}
 
+	public void CloseConsole()
+	{
+		_console?.SetOpen(false);
+	}
+
 	public override void _UnhandledInput(InputEvent @event)
 	{
+		if (IsConsoleOpen)
+			return;
+
 		// Yaw rotates the Head node; pitch rotates Camera3D so movement stays flat on the XZ plane
 		if (@event is InputEventMouseMotion motion && Input.MouseMode == Input.MouseModeEnum.Captured && !IsIncapacitated)
 		{
@@ -414,7 +425,7 @@ public partial class Player3d : RigidBody3D
 				ApplyCameraRotation();
 			}
 		}
-		else if (@event is InputEventMouseButton click && click.Pressed && !GetTree().Paused && !IsSatchelOpen && Input.MouseMode != Input.MouseModeEnum.Captured)
+		else if (@event is InputEventMouseButton click && click.Pressed && !GetTree().Paused && !IsSatchelOpen && !IsConsoleOpen && Input.MouseMode != Input.MouseModeEnum.Captured)
 		{
 			Input.MouseMode = Input.MouseModeEnum.Captured;
 			return;
@@ -586,6 +597,9 @@ public partial class Player3d : RigidBody3D
 
 	private void UpdateNoclip(float dt)
 	{
+		if (IsConsoleOpen)
+			return;
+
 		Vector2 inputDir = Input.GetVector("move_left", "move_right", "move_forward", "move_backward");
 		Basis camBasis = _camera.GlobalTransform.Basis;
 
@@ -611,7 +625,7 @@ public partial class Player3d : RigidBody3D
 
 		float dt = state.Step;
 
-		Vector2 inputDir = IsIncapacitated
+		Vector2 inputDir = (IsIncapacitated || IsConsoleOpen)
 			? Vector2.Zero
 			: Input.GetVector("move_left", "move_right", "move_forward", "move_backward");
 		Vector3 wishDir = _head.GlobalTransform.Basis * new Vector3(inputDir.X, 0.0f, inputDir.Y);
@@ -725,7 +739,7 @@ public partial class Player3d : RigidBody3D
 		else
 			_coyoteTimer = Mathf.Max(0.0f, _coyoteTimer - dt);
 
-		if (!IsIncapacitated && Input.IsActionJustPressed("jump") && _stance == PlayerStance.Standing)
+		if (!IsIncapacitated && !IsConsoleOpen && Input.IsActionJustPressed("jump") && _stance == PlayerStance.Standing)
 			_jumpBufferTimer = 0.12f;
 		else
 			_jumpBufferTimer = Mathf.Max(0.0f, _jumpBufferTimer - dt);
@@ -736,7 +750,7 @@ public partial class Player3d : RigidBody3D
 		PlayerStance desiredStance = PlayerStance.Standing;
 		if (_proneToggled)
 			desiredStance = PlayerStance.Prone;
-		else if (Input.IsActionPressed("crouch"))
+		else if (!IsConsoleOpen && Input.IsActionPressed("crouch"))
 			desiredStance = PlayerStance.Crouching;
 
 		// Don't let the player stand up through a low ceiling or crawlspace arch
@@ -840,7 +854,7 @@ public partial class Player3d : RigidBody3D
 	private void UpdatePeek(float dt)
 	{
 		float rawInput = 0.0f;
-		if (_stance != PlayerStance.Prone && !IsIncapacitated)
+		if (_stance != PlayerStance.Prone && !IsIncapacitated && !IsConsoleOpen)
 		{
 			if (Input.IsActionPressed("peek_left")) rawInput -= 1.0f;
 			if (Input.IsActionPressed("peek_right")) rawInput += 1.0f;
@@ -2023,7 +2037,7 @@ public partial class Player3d : RigidBody3D
 
 	private void UpdateWallMarkers(float dt)
 	{
-		bool canUse = !IsSatchelOpen && !IsNotebookOpen && !IsIncapacitated && !_isNoclip && !_isResting;
+		bool canUse = !IsSatchelOpen && !IsNotebookOpen && !IsConsoleOpen && !IsIncapacitated && !_isNoclip && !_isResting;
 
 		if (_heldBody is WallMarkerItem heldMarker && IsInstanceValid(heldMarker))
 		{
