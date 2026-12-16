@@ -84,10 +84,11 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	[ExportGroup("Vision & Stealth Detection")]
 	[Export] public float VisionRange = 13.5f;              // Full sight distance when player is well-lit
-	[Export] public float DarkVisionRange = 4.2f;           // Reduced sight distance when player is in pitch darkness
+	[Export] public bool HasDarkVision = false;             // Only Cultists (or explicitly flagged NPCs) can see in pitch black
+	[Export] public float DarkVisionRange = 4.2f;           // Reduced sight distance in pitch darkness when HasDarkVision is enabled
 	[Export] public float VisionHalfAngleDeg = 48.0f;
-	[Export] public float CloseAwarenessRange = 1.85f;      // Peripheral range so the player can't brush past its shoulder
-	[Export] public float AmbientVisibilityFloor = 0.10f;   // Baseline light level in dark catacombs
+	[Export] public float CloseAwarenessRange = 1.25f;      // Tight peripheral range so the player can't brush right past in the dark
+	[Export] public float AmbientVisibilityFloor = 0.10f;   // Baseline light level in pitch black for darkvision-capable NPCs
 	[Export] public float DetectionGainRate = 1.65f;        // Speed at which detection fills (1.0 = full chase)
 	[Export] public float DetectionDecayRate = 0.45f;       // Speed at which suspicion fades when hidden
 	[Export] public float SuspicionInvestigateThreshold = 0.40f;
@@ -170,6 +171,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 	public bool PreferLightsOff { get; protected set; }
 	public bool PreferAmbushApproach { get; protected set; }
 	public float AmbushTriggerDistance { get; protected set; } = 3.2f;
+	public bool CanSeeInPitchBlack => HasDarkVision || Faction == NpcFaction.Cultist;
 
 	[ExportGroup("Footstep Acoustics")]
 	[Export] public AudioStream FootstepSound;
@@ -856,14 +858,15 @@ public partial class NoiseInvestigator : CharacterBody3D
 	private float EvaluatePlayerVisibility(out float exposure, out float illumination)
 	{
 		exposure = 0.0f;
-		illumination = AmbientVisibilityFloor;
+		bool hasDarkVision = CanSeeInPitchBlack;
+		illumination = hasDarkVision ? AmbientVisibilityFloor : 0.0f;
 
 		if (_player == null || !IsInstanceValid(_player) || _player.IsNoclip || (_player.Health != null && _player.Health.IsDead))
 			return 0.0f;
 
 		float rangeScale = Mathf.Clamp(Mathf.Pow(CombinedSenseMultiplier, 0.30f), 0.72f, 1.30f);
 		float maxVisionRange = VisionRange * rangeScale;
-		float scaledDarkRange = DarkVisionRange * rangeScale;
+		float scaledDarkRange = hasDarkVision ? DarkVisionRange * rangeScale : 0.0f;
 
 		Vector3 eyePos = GetEyePosition();
 		Vector3 eyeForward = GetEyeForward();
@@ -871,27 +874,33 @@ public partial class NoiseInvestigator : CharacterBody3D
 		if (dist > maxVisionRange)
 			return 0.0f;
 
-		// Illumination governs how far into the darkness the NPC can actually make out a silhouette
+		// Illumination governs how far into the darkness the NPC can actually make out a silhouette.
+		// Without darkvision, enemies are completely blind in pitch black outside CloseAwarenessRange.
 		illumination = ComputePlayerIllumination(_player.GlobalPosition + Vector3.Up * 0.25f);
+		bool inCloseRange = dist <= CloseAwarenessRange;
 		float effectiveRange = Mathf.Lerp(scaledDarkRange, maxVisionRange, illumination);
-		if (dist > effectiveRange)
+		if (!inCloseRange && (effectiveRange <= 0.01f || dist > effectiveRange))
 			return 0.0f;
 
-		exposure = ComputePlayerExposure(eyePos, eyeForward, effectiveRange);
+		float exposureRange = Mathf.Max(effectiveRange, CloseAwarenessRange);
+		exposure = ComputePlayerExposure(eyePos, eyeForward, exposureRange);
 		if (exposure <= 0.01f)
 			return 0.0f;
 
-		float distFactor = Mathf.Clamp(1.0f - (dist / Mathf.Max(effectiveRange, 0.5f)) * 0.72f, 0.22f, 1.0f);
-		float lightFactor = Mathf.Lerp(0.32f, 1.35f, illumination);
-		float stanceFactor = GetStanceVisibilityMultiplier();
-		float moveFactor = GetMovementVisibilityMultiplier();
-
-		float visibility = exposure * lightFactor * stanceFactor * moveFactor * distFactor;
-
-		// Up-close proximity bonus so the player can't stand inches in front of the creature in the dark
-		if (dist <= CloseAwarenessRange)
+		float visibility = 0.0f;
+		if ((hasDarkVision || illumination > 0.001f) && dist <= effectiveRange && effectiveRange > 0.01f)
 		{
-			float closeT = 1.0f - (dist / CloseAwarenessRange);
+			float distFactor = Mathf.Clamp(1.0f - (dist / Mathf.Max(effectiveRange, 0.5f)) * 0.72f, 0.22f, 1.0f);
+			float lightFactor = Mathf.Lerp(hasDarkVision ? 0.32f : 0.0f, 1.35f, illumination);
+			float stanceFactor = GetStanceVisibilityMultiplier();
+			float moveFactor = GetMovementVisibilityMultiplier();
+			visibility = exposure * lightFactor * stanceFactor * moveFactor * distFactor;
+		}
+
+		// Up-close proximity awareness so the player can't brush right past the enemy in pitch black
+		if (inCloseRange)
+		{
+			float closeT = 1.0f - (dist / Mathf.Max(CloseAwarenessRange, 0.05f));
 			visibility += exposure * (0.45f + closeT * 0.95f);
 		}
 
@@ -948,7 +957,8 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	private float ComputePlayerIllumination(Vector3 samplePos)
 	{
-		float lightLevel = AmbientVisibilityFloor;
+		float ambientFloor = CanSeeInPitchBlack ? AmbientVisibilityFloor : 0.0f;
+		float lightLevel = ambientFloor;
 
 		// 1. Check if the NPC's own carried light illuminates the player
 		lightLevel += ComputeOwnLightIllumination(samplePos);
@@ -985,7 +995,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 			}
 		}
 
-		return Mathf.Clamp(lightLevel, AmbientVisibilityFloor, 1.0f);
+		return Mathf.Clamp(lightLevel, ambientFloor, 1.0f);
 	}
 
 	protected float EvaluateSpotContribution(SpotLight3D spot, Vector3 point, CollisionObject3D lightOwnerBody)
@@ -1631,6 +1641,9 @@ public partial class NoiseInvestigator : CharacterBody3D
 		Vector3 leftRestLocal = new Vector3(-_lanternAnchorBaseLocalPos.X, _lanternAnchorBaseLocalPos.Y - 0.04f, _lanternAnchorBaseLocalPos.Z + 0.06f);
 		Vector3 leftTargetWorld = ToGlobal(leftRestLocal);
 		bool isPunching = false;
+		Vector3 knifeAimDir = -GlobalTransform.Basis.Z;
+		float knifePitchDeg = 12.0f;
+		float knifeRollDeg = -10.0f;
 
 		if (_attackAnimTimer > 0.0f)
 		{
@@ -1640,9 +1653,10 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 			if (elapsed < strikeTime)
 			{
-				// Clear wind-up pulling the physics fist back & up so the player can read and dodge the punch
+				// Clear wind-up pulling the physics fist back & up so the player can read and dodge the punch/stab
 				float w = elapsed / strikeTime;
 				leftTargetWorld = ToGlobal(leftRestLocal + new Vector3(-0.08f * w, 0.14f * w, 0.26f * w));
+				knifePitchDeg = Mathf.Lerp(12.0f, 38.0f, w);
 			}
 			else
 			{
@@ -1665,6 +1679,9 @@ public partial class NoiseInvestigator : CharacterBody3D
 				if (punchDir.LengthSquared() < 0.001f)
 					punchDir = -GlobalTransform.Basis.Z;
 				leftTargetWorld = shoulderWorld + punchDir * (0.95f * punchCurve);
+				knifeAimDir = punchDir;
+				knifePitchDeg = 0.0f;
+				knifeRollDeg = 0.0f;
 			}
 
 			if (_attackAnimTimer <= 0.0f)
@@ -1685,7 +1702,38 @@ public partial class NoiseInvestigator : CharacterBody3D
 				maxAccel: isPunching ? 240.0f : 125.0f,
 				maxSnapDist: 1.55f
 			);
+
+			Knife equippedKnife = GetEquippedKnife();
+			if (equippedKnife != null && IsInstanceValid(equippedKnife))
+			{
+				_leftHand.SetIgnoredItem(equippedKnife);
+				UpdateHeldKnifeVisual(equippedKnife, _leftHand.GlobalPosition, knifeAimDir, knifePitchDeg, knifeRollDeg);
+			}
 		}
+	}
+
+	private static void UpdateHeldKnifeVisual(Knife knife, Vector3 handWorldPos, Vector3 aimDir, float pitchDeg, float rollDeg)
+	{
+		if (!knife.TopLevel)
+			knife.TopLevel = true;
+		if (!knife.Visible)
+			knife.Visible = true;
+		if (!knife.Freeze)
+			knife.Freeze = true;
+		knife.CollisionLayer = 0;
+		knife.CollisionMask = 0;
+
+		Vector3 forward = aimDir.LengthSquared() > 0.001f ? aimDir.Normalized() : Vector3.Forward;
+		Vector3 up = Mathf.Abs(forward.Dot(Vector3.Up)) > 0.98f ? Vector3.Right : Vector3.Up;
+		Basis knifeBasis = Basis.LookingAt(forward, up);
+		if (Mathf.Abs(pitchDeg) > 0.01f)
+			knifeBasis = knifeBasis.Rotated(knifeBasis.X.Normalized(), Mathf.DegToRad(pitchDeg));
+		if (Mathf.Abs(rollDeg) > 0.01f)
+			knifeBasis = knifeBasis.Rotated(knifeBasis.Z.Normalized(), Mathf.DegToRad(rollDeg));
+
+		// HandleMesh sits at local (0, 0, +0.085), so offsetting along -knifeBasis.Z places the grip inside the left hand.
+		Vector3 knifeOrigin = handWorldPos - knifeBasis.Z * 0.085f;
+		knife.GlobalTransform = new Transform3D(knifeBasis, knifeOrigin);
 	}
 
 	protected bool TryMeleeAttack(Node3D target, bool desperate = false)
@@ -2152,7 +2200,12 @@ public partial class NoiseInvestigator : CharacterBody3D
 				{
 					float maxRange = Mathf.Sqrt(closestDistSq);
 					Vector3 targetPos = other.GlobalPosition + Vector3.Up * 1.0f;
-					if (CanSeePoint(eyePos, eyeForward, targetPos, maxRange, VisionHalfAngleDeg + 20.0f, allowClosePeripheral: true, targetBody: other))
+					float targetIllum = ComputePlayerIllumination(targetPos);
+					float effectiveNpcRange = CanSeeInPitchBlack
+						? Mathf.Lerp(DarkVisionRange, maxRange, targetIllum)
+						: Mathf.Lerp(0.0f, maxRange, targetIllum);
+					float allowedRange = Mathf.Max(effectiveNpcRange, CloseAwarenessRange);
+					if (CanSeePoint(eyePos, eyeForward, targetPos, allowedRange, VisionHalfAngleDeg + 20.0f, allowClosePeripheral: true, targetBody: other))
 					{
 						closestDistSq = distSq;
 						closest = other;

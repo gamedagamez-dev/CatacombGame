@@ -128,6 +128,7 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 		switch (Faction)
 		{
 			case NpcFaction.Cultist:
+				HasDarkVision = true;
 				PreferLightsOff = true;
 				PreferAmbushApproach = true;
 				AmbushTriggerDistance = 3.4f;
@@ -141,6 +142,7 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 				break;
 
 			case NpcFaction.Cataphile:
+				HasDarkVision = false;
 				PreferLightsOff = false;
 				PreferAmbushApproach = false;
 				BaseAwareness = 0.85f;
@@ -153,6 +155,7 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 				break;
 
 			case NpcFaction.Police:
+				HasDarkVision = false;
 				PreferLightsOff = false;
 				PreferAmbushApproach = false;
 				BaseAwareness = 1.38f;
@@ -1694,10 +1697,10 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 		ulong id = body.GetInstanceId();
 		_physicsSnapshots[id] = new ItemPhysicsSnapshot
 		{
-			CollisionLayer = 1u,
-			CollisionMask = 1u,
-			LinearDamp = 0.0f,
-			AngularDamp = 0.0f,
+			CollisionLayer = body.CollisionLayer != 0 ? body.CollisionLayer : 1u,
+			CollisionMask = body.CollisionMask != 0 ? body.CollisionMask : 1u,
+			LinearDamp = body.LinearDamp,
+			AngularDamp = body.AngularDamp,
 			OriginalWorldParent = GetParent()
 		};
 	}
