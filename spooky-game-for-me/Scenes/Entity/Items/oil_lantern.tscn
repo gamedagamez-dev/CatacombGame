@@ -2,8 +2,11 @@
 
 [ext_resource type="Script" uid="uid://bc8g0s5rksf3k" path="res://Scenes/Entity/Items/OilLantern.cs" id="1_lantern"]
 [ext_resource type="Script" uid="uid://c7275u8t4thh" path="res://Scenes/Systems/Audio/PhysicsSoundEmitter.cs" id="2_snd"]
-[ext_resource type="PackedScene" uid="uid://cmhqhjslpt3mr" path="res://Assets/3d/props/LanternGreybox.glb" id="3_model"]
+[ext_resource type="PackedScene" uid="uid://dalexx5l3euuq" path="res://Assets/3d/props/lamp.glb" id="2_xhjpg"]
+[ext_resource type="Texture2D" uid="uid://c8vcv08bah7rc" path="res://Assets/3d/textures/lamptxt/lamp_Base_color.png" id="3_6wwy0"]
+[ext_resource type="Shader" uid="uid://bxy2shndr87e1" path="res://Scenes/Entity/Items/glass.gdshader" id="4_jturh"]
 [ext_resource type="AudioStream" uid="uid://bqt3rw05i1h6g" path="res://Assets/SoundAssets/TinCanFalling.ogg" id="4_metal_sfx"]
+[ext_resource type="Texture2D" uid="uid://o27vvcrdxuga" path="res://Assets/3d/textures/lamptxt/handle_Base_color.png" id="5_esq7f"]
 
 [sub_resource type="PhysicsMaterial" id="PhysicsMaterial_lantern"]
 friction = 0.65
@@ -13,9 +16,20 @@ bounce = 0.12
 height = 0.25
 radius = 0.068
 
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_oaado"]
-transparency = 1
-albedo_color = Color(1, 1, 1, 0.3882353)
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_hivcd"]
+albedo_texture = ExtResource("3_6wwy0")
+
+[sub_resource type="ShaderMaterial" id="ShaderMaterial_s1xo6"]
+render_priority = 0
+shader = ExtResource("4_jturh")
+shader_parameter/tint_color = Color(0.443137, 0.368627, 1, 0.611765)
+shader_parameter/backlight_color = Color(0.5, 0.5, 0.5, 1)
+shader_parameter/noise_strenght = 0.005
+shader_parameter/roughness = 0.0
+shader_parameter/normal_strenght = 0.0
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_4vi12"]
+albedo_texture = ExtResource("5_esq7f")
 
 [sub_resource type="SphereMesh" id="SphereMesh_flame"]
 radius = 0.022
@@ -32,11 +46,17 @@ script = ExtResource("1_lantern")
 [node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=156651740]
 shape = SubResource("CylinderShape3D_lantern")
 
-[node name="LanternModel" parent="." unique_id=1676879202 instance=ExtResource("3_model")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.125, 0)
+[node name="lamp" parent="." unique_id=1543961565 instance=ExtResource("2_xhjpg")]
+transform = Transform3D(0.43, 0, 0, 0, 0.43, 0, 0, 0, 0.43, -3.813207e-05, -0.0052745193, 0.00016248971)
 
-[node name="mesh" parent="LanternModel" index="0" unique_id=412995546]
-surface_material_override/0 = SubResource("StandardMaterial3D_oaado")
+[node name="Cube" parent="lamp" index="0" unique_id=526349467]
+surface_material_override/0 = SubResource("StandardMaterial3D_hivcd")
+
+[node name="Cube_001" parent="lamp" index="1" unique_id=350361425]
+surface_material_override/0 = SubResource("ShaderMaterial_s1xo6")
+
+[node name="Cube_002" parent="lamp" index="2" unique_id=656336442]
+surface_material_override/0 = SubResource("StandardMaterial3D_4vi12")
 
 [node name="FlameCore" type="MeshInstance3D" parent="." unique_id=234152809]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.02, 0)
@@ -66,4 +86,4 @@ PitchMin = 0.72
 PitchMax = 0.86
 VolumeDbOffset = -2.5
 
-[editable path="LanternModel"]
+[editable path="lamp"]
