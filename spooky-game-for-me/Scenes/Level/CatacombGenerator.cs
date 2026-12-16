@@ -1800,7 +1800,7 @@ public partial class CatacombGenerator : Node3D
 			int surfaceCount = mesh.GetSurfaceCount();
 			for (int s = 0; s < surfaceCount; s++)
 			{
-				if (mesh.SurfaceGetPrimitiveType(s) != Mesh.PrimitiveType.Triangles)
+				if (mesh is ArrayMesh arrayMesh && arrayMesh.SurfaceGetPrimitiveType(s) != Mesh.PrimitiveType.Triangles)
 					continue;
 
 				Material mat = meshInstance.GetActiveMaterial(s);
