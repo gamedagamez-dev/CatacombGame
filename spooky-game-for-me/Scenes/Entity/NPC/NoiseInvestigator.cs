@@ -177,12 +177,19 @@ public partial class NoiseInvestigator : CharacterBody3D
 	[Export] public AudioStream FootstepSound;
 	[Export] public float StrideDistance = 1.45f;
 
+	[ExportGroup("AI LOD & Distant Simulation")]
+	[Export] public bool EnableDistantSimulation = true;
+	[Export] public int SimplifiedAiChunkDistance = 5;           // Over this many chunks away, reduce to simplified position/behavior simulation
+	[Export] public float SimplifiedAiTickInterval = 0.75f;      // Coarse simulation step while distant (seconds)
+	[Export] public float DistantInteractionRadius = 4.5f;       // Proximity radius for simplified distant NPC-to-NPC encounters
+
 	public NpcState CurrentState { get; protected set; } = NpcState.Idle;
 	public NpcStance CurrentStance { get; protected set; } = NpcStance.Standing;
 	public bool HasLineOfSightToPlayer { get; protected set; }
 	public float CurrentHealth { get; protected set; }
 	public float HealthNormalized => MaxHealth > 0.0f ? Mathf.Clamp(CurrentHealth / MaxHealth, 0.0f, 1.0f) : 0.0f;
 	public bool IsDead { get; protected set; }
+	public bool IsSimplifiedSimulation { get; private set; }
 	public float Fear { get; protected set; }
 	public bool IsSqueamishOrAfraid => EnemyType == NpcArchetype.Timid || Fear >= FearHideThreshold || NpcFactionCoordinator.IsAvoidantFaction(Faction);
 	public bool IsHiding => CurrentState == NpcState.Hiding;
@@ -267,6 +274,17 @@ public partial class NoiseInvestigator : CharacterBody3D
 	protected Node3D _combatTarget;
 	protected bool _ambushSprung;
 	private float _lastSquadBroadcastTime = -99.0f;
+	private float _lodCheckTimer;
+	private float _simplifiedTickAccum;
+	private float _simplifiedInteractionCooldown;
+	private float _simplifiedRetreatTimer;
+	private uint _savedCollisionLayer;
+	private uint _savedCollisionMask;
+	private bool _hasSavedCollision;
+	private uint _savedLanternLayer;
+	private uint _savedLanternMask;
+	private bool _hasSavedLanternCollision;
+	private readonly RandomNumberGenerator _simRng = new();
 
 	public void Initialize(CatacombGenerator generator, Vector3 homePosition)
 	{
@@ -334,10 +352,15 @@ public partial class NoiseInvestigator : CharacterBody3D
 			FootstepSound = ResourceLoader.Load<AudioStream>("res://Assets/SoundAssets/Footstep.ogg");
 		}
 
+		_simRng.Randomize();
+		_lodCheckTimer = _simRng.RandfRange(0.05f, 0.45f);
+		_simplifiedTickAccum = _simRng.RandfRange(0.0f, SimplifiedAiTickInterval);
+
 		SpawnCarriedLantern();
 		BuildHandSpheres();
 		ApplyFactionVisuals();
 
+		NpcFactionCoordinator.RegisterNpc(this);
 		if (SquadId > 0)
 		{
 			NpcFactionCoordinator.RegisterMember(SquadId, this);
@@ -355,6 +378,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	public override void _ExitTree()
 	{
+		NpcFactionCoordinator.UnregisterNpc(this);
 		if (SquadId > 0)
 		{
 			NpcFactionCoordinator.UnregisterMember(SquadId, this);
@@ -367,8 +391,8 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	private void OnSoundEmitted(AcousticEvent soundEvent)
 	{
-		// Don't react to our own footsteps, friendly allies, active chases/fleeing, or post-LOS directional search
-		if (IsDead || soundEvent.Source == this || AcousticSystem.Instance == null || CurrentState == NpcState.Chasing || CurrentState == NpcState.Fleeing || IsInPostLosPriorityWindow())
+		// Don't react to our own footsteps, friendly allies, active chases/fleeing, post-LOS search, or while in distant simplified AI
+		if (IsDead || IsSimplifiedSimulation || soundEvent.Source == this || AcousticSystem.Instance == null || CurrentState == NpcState.Chasing || CurrentState == NpcState.Fleeing || IsInPostLosPriorityWindow())
 			return;
 
 		if (soundEvent.Source is NoiseInvestigator soundNpc && NpcFactionCoordinator.IsFriendly(this, soundNpc))
@@ -378,9 +402,9 @@ public partial class NoiseInvestigator : CharacterBody3D
 		if (!squeamishOrAfraid && ShouldAvoidInvestigating)
 			return;
 
-		// Evaluate from ear height using the same wall-thickness and corridor-bounce rules
+		// Evaluate from ear height using the cheaper AI acoustic profile (fewer bounce rays, no ceiling probes)
 		Vector3 earPos = GlobalPosition + Vector3.Up * 1.45f;
-		AcousticPerception perception = AcousticSystem.Instance.EvaluatePerception(soundEvent, earPos, GetRid());
+		AcousticPerception perception = AcousticSystem.Instance.EvaluatePerception(soundEvent, earPos, GetRid(), isAiListener: true);
 
 		float senseMult = CombinedSenseMultiplier;
 		float effectiveThreshold = HearingThreshold / Mathf.Clamp(Mathf.Pow(senseMult, 0.65f), 0.50f, 1.85f);
@@ -432,6 +456,42 @@ public partial class NoiseInvestigator : CharacterBody3D
 		float dt = (float)delta;
 		_elapsedTime += dt;
 		_lookClock += dt;
+
+		if (EnableDistantSimulation && _generator != null)
+		{
+			if (IsSimplifiedSimulation)
+			{
+				_simplifiedTickAccum += dt;
+				if (_simplifiedTickAccum < SimplifiedAiTickInterval)
+					return;
+
+				float simDt = _simplifiedTickAccum;
+				_simplifiedTickAccum = 0.0f;
+
+				if (_generator.GetChunkDistanceFromPlayer(GlobalPosition) <= SimplifiedAiChunkDistance)
+				{
+					ExitSimplifiedSimulation();
+				}
+				else
+				{
+					StepSimplifiedSimulation(simDt);
+					return;
+				}
+			}
+			else
+			{
+				_lodCheckTimer -= dt;
+				if (_lodCheckTimer <= 0.0f)
+				{
+					_lodCheckTimer = 0.40f;
+					if (_generator.GetChunkDistanceFromPlayer(GlobalPosition) > SimplifiedAiChunkDistance)
+					{
+						EnterSimplifiedSimulation();
+						return;
+					}
+				}
+			}
+		}
 
 		if (_retargetTimer > 0.0f)
 			_retargetTimer = Mathf.Max(0.0f, _retargetTimer - dt);
@@ -1565,6 +1625,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	protected virtual void OnDefeated()
 	{
+		NpcFactionCoordinator.UnregisterNpc(this);
 		if (SquadId > 0)
 		{
 			NpcFactionCoordinator.UnregisterMember(SquadId, this);
@@ -1574,7 +1635,16 @@ public partial class NoiseInvestigator : CharacterBody3D
 			Node worldRoot = GetTree()?.CurrentScene;
 			if (worldRoot != null && _carriedLantern.GetParent() == this)
 			{
-				Transform3D worldXform = _carriedLantern.GlobalTransform;
+				if (_hasSavedLanternCollision)
+				{
+					_carriedLantern.CollisionLayer = _savedLanternLayer;
+					_carriedLantern.CollisionMask = _savedLanternMask;
+				}
+				_carriedLantern.Visible = true;
+				_carriedLantern.Freeze = false;
+				Transform3D worldXform = IsSimplifiedSimulation
+					? new Transform3D(Basis.Identity, GlobalPosition + new Vector3(0.25f, 0.2f, 0.0f))
+					: _carriedLantern.GlobalTransform;
 				RemoveChild(_carriedLantern);
 				_carriedLantern.TopLevel = false;
 				worldRoot.AddChild(_carriedLantern);
@@ -2237,6 +2307,16 @@ public partial class NoiseInvestigator : CharacterBody3D
 	{
 		if (IsDead || threat == this)
 			return;
+
+		if (IsSimplifiedSimulation)
+		{
+			AddAlertness(0.25f);
+			if (IsSqueamishOrAfraid || ShouldFleeFromThreats)
+			{
+				BeginSimplifiedRetreatFrom(threatPos);
+			}
+			return;
+		}
 
 		AddAlertness(0.35f);
 
@@ -2934,7 +3014,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	protected virtual void SetCarriedLightEnabled(bool enabled)
 	{
-		if (enabled && ShouldKeepLightOff())
+		if (IsSimplifiedSimulation || (enabled && ShouldKeepLightOff()))
 			enabled = false;
 		if (_carriedLantern != null && IsInstanceValid(_carriedLantern))
 			_carriedLantern.SetLightEnabled(enabled);
@@ -3077,5 +3157,375 @@ public partial class NoiseInvestigator : CharacterBody3D
 			CurrentStance == NpcStance.Prone ? 0.74f : 0.86f,
 			dbOffset
 		);
+	}
+
+	// =========================================================================
+	// Distant Simplified AI Simulation (> SimplifiedAiChunkDistance chunks)
+	// =========================================================================
+
+	private void EnterSimplifiedSimulation()
+	{
+		if (IsSimplifiedSimulation)
+			return;
+
+		IsSimplifiedSimulation = true;
+		_simplifiedTickAccum = _simRng.RandfRange(0.0f, SimplifiedAiTickInterval);
+		_simplifiedInteractionCooldown = _simRng.RandfRange(0.5f, 2.0f);
+		_simplifiedRetreatTimer = 0.0f;
+
+		if (!_hasSavedCollision)
+		{
+			_savedCollisionLayer = CollisionLayer;
+			_savedCollisionMask = CollisionMask;
+			_hasSavedCollision = true;
+		}
+
+		CollisionLayer = 0;
+		CollisionMask = 0;
+		Velocity = Vector3.Zero;
+		Visible = false;
+
+		// Clear transient close-range combat/sense state
+		_combatTarget = null;
+		_fleeThreat = null;
+		_hideThreat = null;
+		_pendingAttackTarget = null;
+		_attackAnimTimer = 0.0f;
+		_attackStrikeApplied = false;
+		_searchPoints.Clear();
+		_isPostLosSearch = false;
+		_postLosPriorityTimer = 0.0f;
+		HasLineOfSightToPlayer = false;
+		_detectionLevel = 0.0f;
+		_ambushSprung = false;
+
+		if (CurrentState != NpcState.Idle && CurrentState != NpcState.Returning)
+		{
+			CurrentState = NpcState.Idle;
+		}
+
+		if (_rightHand != null && IsInstanceValid(_rightHand))
+			_rightHand.SetActive(false);
+		if (_leftHand != null && IsInstanceValid(_leftHand))
+			_leftHand.SetActive(false);
+
+		Knife equippedKnife = GetEquippedKnife();
+		if (equippedKnife != null && IsInstanceValid(equippedKnife))
+			equippedKnife.Visible = false;
+
+		OnSetCarriedLightSimplified(true);
+		OnEnterSimplifiedSimulation();
+	}
+
+	private void ExitSimplifiedSimulation()
+	{
+		if (!IsSimplifiedSimulation)
+			return;
+
+		IsSimplifiedSimulation = false;
+		_simplifiedRetreatTimer = 0.0f;
+		_lodCheckTimer = 0.40f;
+
+		// Snap cleanly to the static floor before re-enabling CharacterBody3D physics
+		var spaceState = GetWorld3D()?.DirectSpaceState;
+		if (spaceState != null)
+		{
+			Vector3 from = GlobalPosition + Vector3.Up * 1.25f;
+			Vector3 to = GlobalPosition - Vector3.Up * 2.5f;
+			var query = PhysicsRayQueryParameters3D.Create(from, to, 1);
+			query.CollideWithAreas = false;
+			var hit = spaceState.IntersectRay(query);
+			if (hit.Count > 0)
+			{
+				Vector3 hitPos = (Vector3)hit["position"];
+				GlobalPosition = new Vector3(GlobalPosition.X, hitPos.Y + 0.02f, GlobalPosition.Z);
+			}
+		}
+
+		if (_hasSavedCollision)
+		{
+			CollisionLayer = _savedCollisionLayer;
+			CollisionMask = _savedCollisionMask;
+		}
+
+		Velocity = Vector3.Zero;
+		Visible = true;
+		_lastProgressPos = GlobalPosition;
+		_stuckTimer = 0.0f;
+		_stuckRecoveryAttempts = 0;
+
+		OnSetCarriedLightSimplified(false);
+
+		if (_rightHand != null && IsInstanceValid(_rightHand))
+		{
+			_rightHand.SetActive(true);
+			_rightHand.TeleportTo(GetLanternAnchorWorldPos(), Vector3.Zero);
+		}
+		if (_leftHand != null && IsInstanceValid(_leftHand))
+		{
+			_leftHand.SetActive(true);
+			Vector3 leftRestLocal = new Vector3(-_lanternAnchorBaseLocalPos.X, _lanternAnchorBaseLocalPos.Y - 0.04f, _lanternAnchorBaseLocalPos.Z + 0.06f);
+			_leftHand.TeleportTo(ToGlobal(leftRestLocal), Vector3.Zero);
+		}
+
+		Knife equippedKnife = GetEquippedKnife();
+		if (equippedKnife != null && IsInstanceValid(equippedKnife))
+			equippedKnife.Visible = true;
+
+		OnExitSimplifiedSimulation();
+	}
+
+	protected virtual void OnEnterSimplifiedSimulation() { }
+
+	protected virtual void OnExitSimplifiedSimulation() { }
+
+	protected virtual void OnSetCarriedLightSimplified(bool simplified)
+	{
+		if (_carriedLantern == null || !IsInstanceValid(_carriedLantern))
+			return;
+
+		if (simplified)
+		{
+			if (!_hasSavedLanternCollision)
+			{
+				_savedLanternLayer = _carriedLantern.CollisionLayer;
+				_savedLanternMask = _carriedLantern.CollisionMask;
+				_hasSavedLanternCollision = true;
+			}
+			_carriedLantern.SetLightEnabled(false);
+			_carriedLantern.Visible = false;
+			_carriedLantern.Freeze = true;
+			_carriedLantern.LinearVelocity = Vector3.Zero;
+			_carriedLantern.AngularVelocity = Vector3.Zero;
+			_carriedLantern.CollisionLayer = 0;
+			_carriedLantern.CollisionMask = 0;
+		}
+		else
+		{
+			if (_hasSavedLanternCollision)
+			{
+				_carriedLantern.CollisionLayer = _savedLanternLayer;
+				_carriedLantern.CollisionMask = _savedLanternMask;
+			}
+			Vector3 spawnPos = GetLanternAnchorWorldPos() - Vector3.Up * 0.125f;
+			Transform3D xform = new Transform3D(Basis.Identity, spawnPos);
+			_carriedLantern.GlobalTransform = xform;
+			PhysicsServer3D.BodySetState(_carriedLantern.GetRid(), PhysicsServer3D.BodyState.Transform, xform);
+			PhysicsServer3D.BodySetState(_carriedLantern.GetRid(), PhysicsServer3D.BodyState.LinearVelocity, Vector3.Zero);
+			PhysicsServer3D.BodySetState(_carriedLantern.GetRid(), PhysicsServer3D.BodyState.AngularVelocity, Vector3.Zero);
+			_carriedLantern.Visible = true;
+			_carriedLantern.Freeze = false;
+			_carriedLantern.SetLightEnabled(!ShouldKeepLightOff() && CurrentState != NpcState.Hiding);
+		}
+	}
+
+	private void StepSimplifiedSimulation(float simDt)
+	{
+		if (IsDead)
+			return;
+
+		if (_retargetTimer > 0.0f)
+			_retargetTimer = Mathf.Max(0.0f, _retargetTimer - simDt);
+		if (_meleeCooldownTimer > 0.0f)
+			_meleeCooldownTimer = Mathf.Max(0.0f, _meleeCooldownTimer - simDt);
+
+		UpdateFear(simDt);
+		UpdateAlertness(simDt);
+
+		if (_simplifiedRetreatTimer > 0.0f)
+		{
+			_simplifiedRetreatTimer = Mathf.Max(0.0f, _simplifiedRetreatTimer - simDt);
+			AdvanceAlongPathSimplified(simDt, FleeSpeed, onArrived: () =>
+			{
+				_simplifiedRetreatTimer = 0.0f;
+				CurrentState = NpcState.Idle;
+			});
+			if (_simplifiedRetreatTimer <= 0.0f)
+			{
+				CurrentState = NpcState.Idle;
+			}
+		}
+		else
+		{
+			StepSimplifiedBehavior(simDt);
+		}
+
+		if (IsDead)
+			return;
+
+		_simplifiedInteractionCooldown -= simDt;
+		if (_simplifiedInteractionCooldown <= 0.0f)
+		{
+			_simplifiedInteractionCooldown = 1.5f;
+			StepSimplifiedNpcInteractions();
+		}
+	}
+
+	protected virtual void StepSimplifiedBehavior(float simDt)
+	{
+		if (CurrentState == NpcState.Returning)
+		{
+			AdvanceAlongPathSimplified(simDt, WalkSpeed, OnReturnedHome);
+		}
+	}
+
+	// Pure kinematic corridor-waypoint advancement with zero physics queries or MoveAndSlide.
+	protected void AdvanceAlongPathSimplified(float simDt, float speed, Action onArrived)
+	{
+		if (_pathIndex >= _path.Count)
+		{
+			onArrived?.Invoke();
+			return;
+		}
+
+		float remainingDist = Mathf.Max(0.2f, speed) * simDt;
+		Vector3 pos = GlobalPosition;
+		Vector3 lastMoveDir = Vector3.Zero;
+
+		while (remainingDist > 0.001f && _pathIndex < _path.Count)
+		{
+			Vector3 target = _path[_pathIndex];
+			Vector3 delta = target - pos;
+			delta.Y = 0.0f;
+			float dist = delta.Length();
+
+			if (dist <= remainingDist)
+			{
+				if (dist > 0.001f)
+					lastMoveDir = delta / dist;
+				pos = new Vector3(target.X, pos.Y, target.Z);
+				remainingDist -= dist;
+				_pathIndex++;
+			}
+			else
+			{
+				Vector3 dir = delta / dist;
+				pos += dir * remainingDist;
+				lastMoveDir = dir;
+				remainingDist = 0.0f;
+			}
+		}
+
+		GlobalPosition = pos;
+		if (lastMoveDir.LengthSquared() > 0.001f)
+		{
+			Rotation = new Vector3(0.0f, Mathf.Atan2(-lastMoveDir.X, -lastMoveDir.Z), 0.0f);
+		}
+
+		if (_pathIndex >= _path.Count)
+		{
+			onArrived?.Invoke();
+		}
+	}
+
+	protected void BeginSimplifiedRetreatFrom(Vector3 threatPos)
+	{
+		_simplifiedRetreatTimer = Mathf.Max(_simplifiedRetreatTimer, 5.5f);
+		CurrentState = NpcState.Fleeing;
+		Vector3 fleeGoal = _generator != null
+			? _generator.GetFleePointAwayFrom(GlobalPosition, threatPos)
+			: GlobalPosition + (GlobalPosition - threatPos).Normalized() * 10.0f;
+		_activeMoveSpeed = FleeSpeed;
+		SetPathTo(fleeGoal);
+	}
+
+	private void ApplySimplifiedDamage(float amount, NoiseInvestigator attacker)
+	{
+		if (IsDead || amount <= 0.0f)
+			return;
+
+		CurrentHealth = Mathf.Max(0.0f, CurrentHealth - amount);
+		float healthInjury = (1.0f - HealthNormalized) * 0.45f;
+		Injury = Mathf.Clamp(Mathf.Max(Injury + 0.14f, healthInjury), 0.0f, 1.0f);
+		_fearTrauma = Mathf.Clamp(_fearTrauma + 0.22f, 0.0f, 0.85f);
+		Fear = ComputeFear();
+		AddAlertness(0.35f);
+
+		if (CurrentHealth <= 0.0f)
+		{
+			IsDead = true;
+			OnDefeated();
+			return;
+		}
+
+		if (ShouldFleeFromThreats && attacker != null && IsInstanceValid(attacker))
+		{
+			BeginSimplifiedRetreatFrom(attacker.GlobalPosition);
+		}
+	}
+
+	// Resolves nearby distant NPC-to-NPC encounters using lightweight proximity & faction rules
+	// instead of scene-tree traversal, vision raycasts, or physics melee strikes.
+	private void StepSimplifiedNpcInteractions()
+	{
+		IReadOnlyList<NoiseInvestigator> allNpcs = NpcFactionCoordinator.GetAllLiveNpcs();
+		float radiusSq = DistantInteractionRadius * DistantInteractionRadius;
+
+		for (int i = allNpcs.Count - 1; i >= 0; i--)
+		{
+			if (i >= allNpcs.Count)
+				continue;
+			NoiseInvestigator other = allNpcs[i];
+			if (other == null || other == this || !IsInstanceValid(other) || other.IsDead || !other.IsSimplifiedSimulation)
+				continue;
+
+			if (GlobalPosition.DistanceSquaredTo(other.GlobalPosition) > radiusSq)
+				continue;
+
+			if (NpcFactionCoordinator.IsFriendly(this, other))
+				continue;
+
+			if (!NpcFactionCoordinator.CanResolveDistantPairEncounter(this, other, cooldownSeconds: 4.0))
+				continue;
+
+			bool selfHostile = NpcFactionCoordinator.IsHostileToNpc(this, other);
+			bool otherHostile = NpcFactionCoordinator.IsHostileToNpc(other, this);
+			bool selfAvoids = NpcFactionCoordinator.ShouldAvoidNpc(this, other);
+			bool otherAvoids = NpcFactionCoordinator.ShouldAvoidNpc(other, this);
+
+			// Two non-hostile groups (e.g. separate Cataphile squads): either pass by quietly or both peel off
+			if (!selfHostile && !otherHostile)
+			{
+				if (selfAvoids)
+					BeginSimplifiedRetreatFrom(other.GlobalPosition);
+				if (otherAvoids)
+					other.BeginSimplifiedRetreatFrom(GlobalPosition);
+				continue;
+			}
+
+			// One hostile vs. one avoidant (e.g. Police/Cultist crossing paths with a Cataphile)
+			if (selfHostile && otherAvoids)
+			{
+				AddAlertness(0.25f);
+				other.BeginSimplifiedRetreatFrom(GlobalPosition);
+				if (_simRng.Randf() < 0.35f)
+					other.ApplySimplifiedDamage(MeleeDamage * 0.55f, this);
+				continue;
+			}
+
+			if (otherHostile && selfAvoids)
+			{
+				other.AddAlertness(0.25f);
+				BeginSimplifiedRetreatFrom(other.GlobalPosition);
+				if (_simRng.Randf() < 0.35f)
+					ApplySimplifiedDamage(other.MeleeDamage * 0.55f, other);
+				continue;
+			}
+
+			// Hostile-vs-hostile abstract skirmish (e.g. Police vs. Cultist)
+			if (selfHostile && otherHostile)
+			{
+				float selfKnifeMult = GetEquippedKnife() != null ? 1.25f : 1.0f;
+				float otherKnifeMult = other.GetEquippedKnife() != null ? 1.25f : 1.0f;
+				float dmgToOther = MeleeDamage * selfKnifeMult * _simRng.RandfRange(0.45f, 0.85f);
+				float dmgToSelf = other.MeleeDamage * otherKnifeMult * _simRng.RandfRange(0.45f, 0.85f);
+
+				other.ApplySimplifiedDamage(dmgToOther, this);
+				if (!other.IsDead)
+					ApplySimplifiedDamage(dmgToSelf, other);
+				if (IsDead)
+					return;
+			}
+		}
 	}
 }

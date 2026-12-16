@@ -108,6 +108,12 @@ public partial class CatacombGenerator : Node3D
 	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float CrawlspaceChance = 0.18f;
 	[Export] public bool EnableOcclusionCulling = true;
 
+	[ExportGroup("Performance & Chunks")]
+	[Export] public bool EnableSpatialChunks = true;
+	[Export] public int ChunkSizeInTiles = 4;               // 4x4 tiles (~13m x 13m) per chunk
+	[Export] public int ChunkLoadDistance = 3;              // Chebyshev chunk radius around player (7x7 chunks)
+	[Export] public float ChunkPropRefreshInterval = 0.45f; // Periodic CCD/visibility refresh for loose world props
+
 	[ExportGroup("Landmarks")]
 	[Export] public bool SpawnBigLandmarkRoom = true;
 	[Export] public PackedScene BigLandmarkRoomPiece;
@@ -126,6 +132,7 @@ public partial class CatacombGenerator : Node3D
 	[Export] public bool SpawnStarterFlashlight = true;
 	[Export] public PackedScene FlashlightScene;
 	[Export] public bool SpawnStarterBattery = true;
+	[Export] public bool SpawnStarterChalk = true;
 	[Export] public bool SpawnStarterTinCans = true;
 	[Export] public PackedScene TinCanScene;
 	[Export] public bool SpawnStarterConsumables = true;
@@ -141,12 +148,20 @@ public partial class CatacombGenerator : Node3D
 	[Export] public PackedScene BatteryScene;
 	[Export] public PackedScene OilCanisterScene;
 	[Export] public PackedScene KnifeScene;
+	[Export] public PackedScene ChalkScene;
+	[Export] public PackedScene SprayPaintScene;
+	[Export] public PackedScene CompassScene;
 	[Export(PropertyHint.Range, "0.0,1.0,0.005")] public float DeadendBatteryChance = 0.085f;
 	[Export(PropertyHint.Range, "0.0,1.0,0.005")] public float DeadendOilCanisterChance = 0.02f;
 	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float LandmarkBatteryChance = 0.70f;
 	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float LandmarkOilCanisterChance = 0.25f;
 	[Export(PropertyHint.Range, "0.0,1.0,0.001")] public float DeadendKnifeChance = 0.004f;
 	[Export(PropertyHint.Range, "0.0,1.0,0.005")] public float LandmarkKnifeChance = 0.015f;
+	[Export(PropertyHint.Range, "0.0,1.0,0.005")] public float WorldChalkChance = 0.045f;
+	[Export(PropertyHint.Range, "0.0,1.0,0.005")] public float WorldSprayPaintChance = 0.022f;
+	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float LandmarkSprayPaintChance = 0.35f;
+	[Export(PropertyHint.Range, "0.0,1.0,0.002")] public float DeadendCompassChance = 0.012f;
+	[Export(PropertyHint.Range, "0.0,1.0,0.01")] public float LandmarkCompassChance = 0.08f;
 
 	[ExportGroup("Modular Pieces")]
 	[Export] public PackedScene StraightPiece;
@@ -188,8 +203,19 @@ public partial class CatacombGenerator : Node3D
 	private readonly Dictionary<Vector2I, DirMask> _walkableGraph = new();
 	// Low-ceiling crawlspace tiles so standing NPCs route around them when a full-height path exists
 	private readonly HashSet<Vector2I> _crawlspaceCells = new();
-	// Cached ArrayOccluder3D built once per modular PackedScene so every tile instance shares it
-	private readonly Dictionary<PackedScene, ArrayOccluder3D> _pieceOccluderCache = new();
+	// Cached lightweight closed-wall quad ArrayOccluder3D per doorway mask (at most 16 entries)
+	private readonly Dictionary<DirMask, ArrayOccluder3D> _tileWallOccluderCache = new();
+	private ArrayOccluder3D _landmarkWallOccluder;
+	// Spatial chunk containers (Chunk_X_Y) and currently loaded chunk coords around the player
+	private readonly Dictionary<Vector2I, Node3D> _chunkRoots = new();
+	private readonly HashSet<Vector2I> _loadedChunks = new();
+	// Spawned world RigidBody3D props managed for chunk-based ContinuousCd and sleep/visibility
+	private readonly List<RigidBody3D> _trackedWorldProps = new();
+	private readonly HashSet<RigidBody3D> _chunkFrozenProps = new();
+	private Node3D _cachedPlayer;
+	private Vector2I _lastPlayerChunk;
+	private bool _hasPlayerChunk;
+	private float _chunkPropRefreshTimer;
 	// Props held frozen until Jolt finishes registering newly spawned static GLB floor/wall colliders
 	private readonly List<PendingPropPlacement> _pendingProps = new();
 	private int _pendingPropPhysicsFrames;
@@ -203,13 +229,19 @@ public partial class CatacombGenerator : Node3D
 
 	public override void _PhysicsProcess(double delta)
 	{
-		if (_pendingPropPhysicsFrames <= 0)
-			return;
-
-		_pendingPropPhysicsFrames--;
-		if (_pendingPropPhysicsFrames == 0)
+		if (_pendingPropPhysicsFrames > 0)
 		{
-			FinalizeSpawnedProps();
+			_pendingPropPhysicsFrames--;
+			if (_pendingPropPhysicsFrames == 0)
+			{
+				FinalizeSpawnedProps();
+			}
+			return;
+		}
+
+		if (EnableSpatialChunks && _chunkRoots.Count > 0)
+		{
+			UpdateSpatialChunks((float)delta);
 		}
 	}
 
@@ -222,8 +254,17 @@ public partial class CatacombGenerator : Node3D
 		}
 
 		NpcFactionCoordinator.ClearAll();
+		WallMarkCanvas.ClearAll();
 		_pendingProps.Clear();
 		_pendingPropPhysicsFrames = 0;
+		_chunkRoots.Clear();
+		_loadedChunks.Clear();
+		_trackedWorldProps.Clear();
+		_chunkFrozenProps.Clear();
+		_tileWallOccluderCache.Clear();
+		_landmarkWallOccluder = null;
+		_hasPlayerChunk = false;
+		_chunkPropRefreshTimer = 0.0f;
 		_tilesRoot = new Node3D { Name = "GeneratedTiles" };
 		AddChild(_tilesRoot);
 
@@ -451,6 +492,10 @@ public partial class CatacombGenerator : Node3D
 		{
 			SpawnStarterBatteryItem();
 		}
+		if (SpawnStarterChalk && ChalkScene != null)
+		{
+			SpawnStarterChalkItem();
+		}
 		if (SpawnStarterTinCans && TinCanScene != null)
 		{
 			SpawnStarterTinCanItems();
@@ -474,6 +519,10 @@ public partial class CatacombGenerator : Node3D
 		if (KnifeScene != null && (DeadendKnifeChance > 0.0f || LandmarkKnifeChance > 0.0f))
 		{
 			SpawnWorldKnives(cells, rng);
+		}
+		if (ChalkScene != null || SprayPaintScene != null || CompassScene != null)
+		{
+			SpawnWorldMarkersAndCompass(cells, rng);
 		}
 
 		// 7. Wait two physics frames so Jolt finishes registering all static GLB floor/wall colliders before settling props
@@ -679,9 +728,9 @@ public partial class CatacombGenerator : Node3D
 		// Compensates for the Blockbench export pivot offset shared by both 2x2 landmark GLBs
 		instance.Position = new Vector3(1.5625f, 0.0f, 1.5625f);
 		EnableDoubleSidedShadows(instance);
-		AttachPieceOccluder(piece, instance);
 		pivot.AddChild(instance);
-		_tilesRoot.AddChild(pivot);
+		AttachLandmarkOccluder(pivot);
+		GetOrCreateChunkRoot(GridToChunk(origin)).AddChild(pivot);
 		return pivot;
 	}
 
@@ -689,6 +738,7 @@ public partial class CatacombGenerator : Node3D
 	private void SpawnTile(Vector2I gridPos, DirMask mask, RandomNumberGenerator rng)
 	{
 		Vector3 worldPos = GridToWorld(gridPos);
+		DirMask effectiveOpenMask = mask;
 		int openings = CountBits(mask);
 		bool allowCrawlspace = gridPos != SpawnCell && CrawlspaceChance > 0.0f;
 
@@ -800,16 +850,17 @@ public partial class CatacombGenerator : Node3D
 		instance.Position = worldPos;
 		instance.Rotation = new Vector3(0.0f, rotSteps * Mathf.Pi * 0.5f, 0.0f);
 		EnableDoubleSidedShadows(instance);
-		AttachPieceOccluder(scene, instance);
-		_tilesRoot.AddChild(instance);
+		AttachTileWallOccluder(instance, effectiveOpenMask, rotSteps);
+		Node3D chunkRoot = GetOrCreateChunkRoot(GridToChunk(gridPos));
+		chunkRoot.AddChild(instance);
 
 		if (capDirection != DirMask.None)
 		{
-			SpawnDeadEndPlug(worldPos, capDirection);
+			SpawnDeadEndPlug(chunkRoot, worldPos, capDirection);
 		}
 	}
 
-	private void SpawnDeadEndPlug(Vector3 tileWorldPos, DirMask dir)
+	private void SpawnDeadEndPlug(Node3D chunkRoot, Vector3 tileWorldPos, DirMask dir)
 	{
 		_plugMaterial ??= new StandardMaterial3D
 		{
@@ -866,7 +917,7 @@ public partial class CatacombGenerator : Node3D
 
 		body.Position = tileWorldPos + offset;
 		body.Rotation = new Vector3(0.0f, rotY, 0.0f);
-		_tilesRoot.AddChild(body);
+		chunkRoot.AddChild(body);
 	}
 
 	private void SpawnStarterFlashlightItem()
@@ -889,6 +940,17 @@ public partial class CatacombGenerator : Node3D
 		battery.Position = desiredPos;
 		battery.Rotation = new Vector3(0.0f, Mathf.DegToRad(35.0f), Mathf.DegToRad(90.0f));
 		RegisterSpawnedProp(battery, spawnCenter, desiredPos, halfHeight: 0.036f, wallClearanceRadius: 0.09f, snapToFloorAndClearWalls: true);
+	}
+
+	private void SpawnStarterChalkItem()
+	{
+		Vector3 spawnCenter = GridToWorld(SpawnCell);
+		Vector3 desiredPos = spawnCenter + new Vector3(0.12f, 0.14f, -0.38f);
+		Node3D chalk = ChalkScene.Instantiate<Node3D>();
+		chalk.Name = "StarterChalk";
+		chalk.Position = desiredPos;
+		chalk.Rotation = new Vector3(0.0f, Mathf.DegToRad(-28.0f), Mathf.DegToRad(90.0f));
+		RegisterSpawnedProp(chalk, spawnCenter, desiredPos, halfHeight: 0.016f, wallClearanceRadius: 0.08f, snapToFloorAndClearWalls: true);
 	}
 
 	private void SpawnStarterTinCanItems()
@@ -1220,6 +1282,105 @@ public partial class CatacombGenerator : Node3D
 		RegisterSpawnedProp(knife, anchorLocalPos, localPos, halfHeight: 0.032f, wallClearanceRadius: 0.15f, snapToFloorAndClearWalls: true);
 	}
 
+	// Scatters chalk sticks, randomized-color spray paint cans, and rare pocket compasses (+Z North).
+	private void SpawnWorldMarkersAndCompass(Dictionary<Vector2I, DirMask> cells, RandomNumberGenerator rng)
+	{
+		Color[] sprayPalette =
+		{
+			new Color(0.92f, 0.22f, 0.16f, 1.0f), // Crimson graffiti red
+			new Color(0.96f, 0.56f, 0.12f, 1.0f), // Safety orange
+			new Color(0.95f, 0.86f, 0.22f, 1.0f), // Street yellow
+			new Color(0.24f, 0.84f, 0.78f, 1.0f), // Cataphile teal
+			new Color(0.92f, 0.92f, 0.94f, 1.0f)  // Stark white
+		};
+
+		int chalkCount = 0;
+		int sprayCount = 0;
+		int compassCount = 0;
+
+		foreach (var kvp in cells)
+		{
+			Vector2I cell = kvp.Key;
+			if (cell == SpawnCell)
+				continue;
+
+			bool isDeadend = CountBits(kvp.Value) == 1;
+			Vector3 tileCenter = GridToWorld(cell);
+			float spread = isDeadend ? 0.32f : 0.40f;
+			float ox = rng.RandfRange(-spread, spread);
+			float oz = rng.RandfRange(-spread, spread);
+
+			if (isDeadend && CompassScene != null && rng.Randf() < DeadendCompassChance)
+			{
+				Vector3 desiredPos = new Vector3(tileCenter.X + ox, 0.14f, tileCenter.Z + oz);
+				Node3D compass = CompassScene.Instantiate<Node3D>();
+				compass.Name = $"DeadendCompass_{++compassCount}";
+				compass.Position = desiredPos;
+				compass.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), 0.0f);
+				RegisterSpawnedProp(compass, tileCenter, desiredPos, halfHeight: 0.015f, wallClearanceRadius: 0.08f, snapToFloorAndClearWalls: true);
+				continue;
+			}
+
+			float sprayChance = isDeadend ? WorldSprayPaintChance * 1.8f : WorldSprayPaintChance;
+			if (SprayPaintScene != null && rng.Randf() < sprayChance)
+			{
+				Vector3 desiredPos = new Vector3(tileCenter.X + ox, 0.18f, tileCenter.Z + oz);
+				Node3D spray = SprayPaintScene.Instantiate<Node3D>();
+				spray.Name = $"WorldSprayPaint_{++sprayCount}";
+				spray.Position = desiredPos;
+				bool onSide = rng.Randf() < 0.45f;
+				spray.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), onSide ? Mathf.DegToRad(90.0f) : 0.0f);
+				if (spray is WallMarkerItem marker)
+					marker.PaintColor = sprayPalette[rng.RandiRange(0, sprayPalette.Length - 1)];
+				RegisterSpawnedProp(spray, tileCenter, desiredPos, halfHeight: onSide ? 0.036f : 0.10f, wallClearanceRadius: 0.10f, snapToFloorAndClearWalls: true);
+				continue;
+			}
+
+			float chalkChance = isDeadend ? WorldChalkChance * 1.5f : WorldChalkChance;
+			if (ChalkScene != null && rng.Randf() < chalkChance)
+			{
+				Vector3 desiredPos = new Vector3(tileCenter.X + ox, 0.14f, tileCenter.Z + oz);
+				Node3D chalk = ChalkScene.Instantiate<Node3D>();
+				chalk.Name = $"WorldChalk_{++chalkCount}";
+				chalk.Position = desiredPos;
+				chalk.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), Mathf.DegToRad(90.0f));
+				RegisterSpawnedProp(chalk, tileCenter, desiredPos, halfHeight: 0.016f, wallClearanceRadius: 0.08f, snapToFloorAndClearWalls: true);
+			}
+		}
+
+		// Landmark rooms: occasional spray paint can and rare compass
+		foreach (var lm in _placedLandmarks)
+		{
+			Vector3 landmarkCenter = GridToWorld(lm.Origin) + new Vector3(TileSize * 0.5f, 0.0f, TileSize * 0.5f);
+
+			if (SprayPaintScene != null && rng.Randf() < LandmarkSprayPaintChance)
+			{
+				float angle = rng.RandfRange(0.0f, Mathf.Tau);
+				float radius = rng.RandfRange(1.1f, 1.85f);
+				Vector3 desiredPos = landmarkCenter + new Vector3(Mathf.Cos(angle) * radius, 0.18f, Mathf.Sin(angle) * radius);
+				Node3D spray = SprayPaintScene.Instantiate<Node3D>();
+				spray.Name = $"LandmarkSprayPaint_{++sprayCount}";
+				spray.Position = desiredPos;
+				spray.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), 0.0f);
+				if (spray is WallMarkerItem marker)
+					marker.PaintColor = sprayPalette[rng.RandiRange(0, sprayPalette.Length - 1)];
+				RegisterSpawnedProp(spray, landmarkCenter, desiredPos, halfHeight: 0.10f, wallClearanceRadius: 0.10f, snapToFloorAndClearWalls: true);
+			}
+
+			if (CompassScene != null && rng.Randf() < LandmarkCompassChance)
+			{
+				float angle = rng.RandfRange(0.0f, Mathf.Tau);
+				float radius = rng.RandfRange(1.0f, 1.75f);
+				Vector3 desiredPos = landmarkCenter + new Vector3(Mathf.Cos(angle) * radius, 0.14f, Mathf.Sin(angle) * radius);
+				Node3D compass = CompassScene.Instantiate<Node3D>();
+				compass.Name = $"LandmarkCompass_{++compassCount}";
+				compass.Position = desiredPos;
+				compass.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), 0.0f);
+				RegisterSpawnedProp(compass, landmarkCenter, desiredPos, halfHeight: 0.015f, wallClearanceRadius: 0.08f, snapToFloorAndClearWalls: true);
+			}
+		}
+	}
+
 	// Scatters occasional food rations and water bottles through corridors, dead-ends, and crawlspaces.
 	private void SpawnWorldConsumables(Dictionary<Vector2I, DirMask> cells, RandomNumberGenerator rng)
 	{
@@ -1297,8 +1458,10 @@ public partial class CatacombGenerator : Node3D
 		if (item is RigidBody3D rb)
 		{
 			rb.Freeze = true;
+			rb.ContinuousCd = false;
 			rb.LinearVelocity = Vector3.Zero;
 			rb.AngularVelocity = Vector3.Zero;
+			_trackedWorldProps.Add(rb);
 		}
 
 		_tilesRoot.AddChild(item);
@@ -1395,6 +1558,10 @@ public partial class CatacombGenerator : Node3D
 		}
 
 		_pendingProps.Clear();
+		if (EnableSpatialChunks)
+			RefreshChunksAndPropsImmediate();
+		else
+			UpdateChunkProps();
 	}
 
 	// Probes the desired XZ point, then tighter fallback offsets toward the guaranteed-walkable tile anchor,
@@ -1544,6 +1711,7 @@ public partial class CatacombGenerator : Node3D
 			return;
 		}
 
+		_cachedPlayer = player;
 		Vector3 spawnWorldPos = GlobalPosition + GridToWorld(SpawnCell) + new Vector3(0.0f, PlayerSpawnHeight, 0.0f);
 		if (player is Player3d playerController)
 		{
@@ -1553,6 +1721,8 @@ public partial class CatacombGenerator : Node3D
 		{
 			player.GlobalPosition = spawnWorldPos;
 		}
+
+		RefreshChunksAndPropsImmediate();
 	}
 
 	private void BuildWalkableGraph(Dictionary<Vector2I, DirMask> cells, List<LandmarkEntrance> landmarkEntrances)
@@ -2149,6 +2319,9 @@ public partial class CatacombGenerator : Node3D
 		BatteryScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/battery.tscn");
 		OilCanisterScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/oil_canister.tscn");
 		KnifeScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/knife.tscn");
+		ChalkScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/chalk.tscn");
+		SprayPaintScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/spray_paint.tscn");
+		CompassScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/compass.tscn");
 		LandmarkNpcScene ??= GD.Load<PackedScene>("res://Scenes/Entity/NPC/noise_investigator.tscn");
 		SurvivalNpcScene ??= GD.Load<PackedScene>("res://Scenes/Entity/NPC/survival_investigator.tscn");
 	}
@@ -2169,36 +2342,67 @@ public partial class CatacombGenerator : Node3D
 		}
 	}
 
-	// Builds (once per PackedScene) and attaches a shared ArrayOccluder3D from the modular piece's opaque meshes
-	// so walls, ceilings, and corners cull unseen catacomb geometry behind them.
-	private void AttachPieceOccluder(PackedScene piece, Node3D instance)
+	// Attaches a lightweight cached closed-wall quad occluder (4-12 triangles per tile) instead of
+	// rasterizing thousands of raw GLB triangles on the CPU occlusion buffer.
+	private void AttachTileWallOccluder(Node3D tileInstance, DirMask openMask, int rotSteps)
 	{
-		if (!EnableOcclusionCulling || piece == null || instance == null)
+		if (!EnableOcclusionCulling || tileInstance == null)
 			return;
 
-		if (!_pieceOccluderCache.TryGetValue(piece, out ArrayOccluder3D occluder))
+		if (!_tileWallOccluderCache.TryGetValue(openMask, out ArrayOccluder3D occluder))
 		{
-			occluder = BuildOccluderFromPiece(instance);
-			_pieceOccluderCache[piece] = occluder;
+			occluder = BuildClosedWallOccluder(openMask);
+			_tileWallOccluderCache[openMask] = occluder;
 		}
 
 		if (occluder == null)
 			return;
 
-		instance.AddChild(new OccluderInstance3D
+		// Counter-rotate by the tile's Y rotation so world-aligned openMask walls stay exact
+		tileInstance.AddChild(new OccluderInstance3D
 		{
-			Name = "PieceOccluder",
-			Occluder = occluder
+			Name = "TileWallOccluder",
+			Occluder = occluder,
+			Rotation = new Vector3(0.0f, -rotSteps * Mathf.Pi * 0.5f, 0.0f)
 		});
 	}
 
-	private static ArrayOccluder3D BuildOccluderFromPiece(Node3D pieceRoot)
+	private void AttachLandmarkOccluder(Node3D landmarkPivot)
 	{
-		var vertices = new List<Vector3>();
-		var indices = new List<int>();
-		CollectOccluderGeometry(pieceRoot, Transform3D.Identity, isRoot: true, vertices, indices);
+		if (!EnableOcclusionCulling || landmarkPivot == null)
+			return;
 
-		if (vertices.Count == 0 || indices.Count < 3)
+		_landmarkWallOccluder ??= BuildLandmarkWallOccluder();
+		if (_landmarkWallOccluder == null)
+			return;
+
+		landmarkPivot.AddChild(new OccluderInstance3D
+		{
+			Name = "LandmarkWallOccluder",
+			Occluder = _landmarkWallOccluder
+		});
+	}
+
+	private ArrayOccluder3D BuildClosedWallOccluder(DirMask openMask)
+	{
+		var vertices = new List<Vector3>(16);
+		var indices = new List<int>(48);
+
+		float halfW = TileSize * 0.5f - 0.14f;
+		float wallPos = TileSize * 0.5f - 0.10f;
+		const float yMin = 0.05f;
+		const float yMax = 2.25f;
+
+		if ((openMask & DirMask.North) == 0)
+			AddDoubleSidedWallQuad(vertices, indices, new Vector3(-halfW, yMin, -wallPos), new Vector3(halfW, yMin, -wallPos), yMax);
+		if ((openMask & DirMask.South) == 0)
+			AddDoubleSidedWallQuad(vertices, indices, new Vector3(-halfW, yMin, wallPos), new Vector3(halfW, yMin, wallPos), yMax);
+		if ((openMask & DirMask.East) == 0)
+			AddDoubleSidedWallQuad(vertices, indices, new Vector3(wallPos, yMin, -halfW), new Vector3(wallPos, yMin, halfW), yMax);
+		if ((openMask & DirMask.West) == 0)
+			AddDoubleSidedWallQuad(vertices, indices, new Vector3(-wallPos, yMin, -halfW), new Vector3(-wallPos, yMin, halfW), yMax);
+
+		if (vertices.Count == 0)
 			return null;
 
 		var occluder = new ArrayOccluder3D();
@@ -2206,65 +2410,239 @@ public partial class CatacombGenerator : Node3D
 		return occluder;
 	}
 
-	private static void CollectOccluderGeometry(Node node, Transform3D parentToRoot, bool isRoot, List<Vector3> outVertices, List<int> outIndices)
+	// 2x2 landmark exterior walls in pivot-local space (rot=0): open at NW West and NE North, closed on all 6 other edges.
+	private ArrayOccluder3D BuildLandmarkWallOccluder()
 	{
-		Transform3D localToRoot = isRoot
-			? Transform3D.Identity
-			: (node is Node3D n3d ? parentToRoot * n3d.Transform : parentToRoot);
+		var vertices = new List<Vector3>(24);
+		var indices = new List<int>(72);
 
-		if (node is MeshInstance3D meshInstance && meshInstance.Mesh != null)
+		float halfTile = TileSize * 0.5f;
+		float outer = TileSize - 0.10f;
+		float halfSeg = TileSize * 0.5f - 0.14f;
+		const float yMin = 0.05f;
+		const float yMax = 2.35f;
+
+		// NW (0,0) North wall
+		AddDoubleSidedWallQuad(vertices, indices, new Vector3(-halfTile - halfSeg, yMin, -outer), new Vector3(-halfTile + halfSeg, yMin, -outer), yMax);
+		// NE (1,0) East wall
+		AddDoubleSidedWallQuad(vertices, indices, new Vector3(outer, yMin, -halfTile - halfSeg), new Vector3(outer, yMin, -halfTile + halfSeg), yMax);
+		// SE (1,1) East wall
+		AddDoubleSidedWallQuad(vertices, indices, new Vector3(outer, yMin, halfTile - halfSeg), new Vector3(outer, yMin, halfTile + halfSeg), yMax);
+		// SE (1,1) South wall
+		AddDoubleSidedWallQuad(vertices, indices, new Vector3(halfTile - halfSeg, yMin, outer), new Vector3(halfTile + halfSeg, yMin, outer), yMax);
+		// SW (0,1) South wall
+		AddDoubleSidedWallQuad(vertices, indices, new Vector3(-halfTile - halfSeg, yMin, outer), new Vector3(-halfTile + halfSeg, yMin, outer), yMax);
+		// SW (0,1) West wall
+		AddDoubleSidedWallQuad(vertices, indices, new Vector3(-outer, yMin, halfTile - halfSeg), new Vector3(-outer, yMin, halfTile + halfSeg), yMax);
+
+		var occluder = new ArrayOccluder3D();
+		occluder.SetArrays(vertices.ToArray(), indices.ToArray());
+		return occluder;
+	}
+
+	private static void AddDoubleSidedWallQuad(List<Vector3> vertices, List<int> indices, Vector3 bottomA, Vector3 bottomB, float yMax)
+	{
+		int b = vertices.Count;
+		vertices.Add(bottomA);
+		vertices.Add(bottomB);
+		vertices.Add(new Vector3(bottomB.X, yMax, bottomB.Z));
+		vertices.Add(new Vector3(bottomA.X, yMax, bottomA.Z));
+
+		// Front face
+		indices.Add(b);
+		indices.Add(b + 1);
+		indices.Add(b + 2);
+		indices.Add(b);
+		indices.Add(b + 2);
+		indices.Add(b + 3);
+		// Back face so occlusion works from both sides of the corridor wall
+		indices.Add(b);
+		indices.Add(b + 2);
+		indices.Add(b + 1);
+		indices.Add(b);
+		indices.Add(b + 3);
+		indices.Add(b + 2);
+	}
+
+	public Vector2I GridToChunk(Vector2I gridPos)
+	{
+		int size = Mathf.Max(1, ChunkSizeInTiles);
+		int cx = Mathf.FloorToInt((float)gridPos.X / size);
+		int cy = Mathf.FloorToInt((float)gridPos.Y / size);
+		return new Vector2I(cx, cy);
+	}
+
+	public bool IsChunkLoaded(Vector2I chunkCoord) => !EnableSpatialChunks || _loadedChunks.Contains(chunkCoord);
+
+	public bool IsWorldPosInLoadedChunk(Vector3 worldPos) => IsChunkLoaded(GridToChunk(WorldToGrid(worldPos)));
+
+	public int GetChunkDistanceFromPlayer(Vector3 worldPos)
+	{
+		Node3D player = ResolvePlayerNode();
+		if (player == null)
+			return 0;
+
+		Vector2I playerChunk = _hasPlayerChunk
+			? _lastPlayerChunk
+			: GridToChunk(WorldToGrid(player.GlobalPosition));
+		Vector2I posChunk = GridToChunk(WorldToGrid(worldPos));
+		return Mathf.Max(Mathf.Abs(posChunk.X - playerChunk.X), Mathf.Abs(posChunk.Y - playerChunk.Y));
+	}
+
+	private Node3D GetOrCreateChunkRoot(Vector2I chunkCoord)
+	{
+		if (!_chunkRoots.TryGetValue(chunkCoord, out Node3D chunkRoot) || !IsInstanceValid(chunkRoot))
 		{
-			Mesh mesh = meshInstance.Mesh;
-			int surfaceCount = mesh.GetSurfaceCount();
-			for (int s = 0; s < surfaceCount; s++)
-			{
-				if (mesh is ArrayMesh arrayMesh && arrayMesh.SurfaceGetPrimitiveType(s) != Mesh.PrimitiveType.Triangles)
-					continue;
+			chunkRoot = new Node3D { Name = $"Chunk_{chunkCoord.X}_{chunkCoord.Y}" };
+			_tilesRoot.AddChild(chunkRoot);
+			_chunkRoots[chunkCoord] = chunkRoot;
+		}
+		return chunkRoot;
+	}
 
-				Material mat = meshInstance.GetActiveMaterial(s);
-				if (mat is BaseMaterial3D baseMat && baseMat.Transparency != BaseMaterial3D.TransparencyEnum.Disabled)
-					continue;
+	private Node3D ResolvePlayerNode()
+	{
+		if (_cachedPlayer != null && IsInstanceValid(_cachedPlayer))
+			return _cachedPlayer;
 
-				Godot.Collections.Array arrays = mesh.SurfaceGetArrays(s);
-				if (arrays == null || arrays.Count <= (int)Mesh.ArrayType.Vertex)
-					continue;
+		if (PlayerPath != null && !PlayerPath.IsEmpty)
+			_cachedPlayer = GetNodeOrNull<Node3D>(PlayerPath);
 
-				Vector3[] surfVerts = arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
-				if (surfVerts == null || surfVerts.Length == 0)
-					continue;
+		_cachedPlayer ??= GetParent()?.GetNodeOrNull<Node3D>("Player3d");
+		return _cachedPlayer;
+	}
 
-				int baseVertex = outVertices.Count;
-				for (int v = 0; v < surfVerts.Length; v++)
-				{
-					outVertices.Add(localToRoot * surfVerts[v]);
-				}
+	private void RefreshChunksAndPropsImmediate()
+	{
+		if (!EnableSpatialChunks || _chunkRoots.Count == 0)
+			return;
 
-				int[] surfIndices = arrays.Count > (int)Mesh.ArrayType.Index
-					? arrays[(int)Mesh.ArrayType.Index].AsInt32Array()
-					: null;
+		Node3D player = ResolvePlayerNode();
+		Vector2I centerChunk = player != null
+			? GridToChunk(WorldToGrid(player.GlobalPosition))
+			: GridToChunk(SpawnCell);
 
-				if (surfIndices != null && surfIndices.Length >= 3)
-				{
-					for (int i = 0; i < surfIndices.Length; i++)
-					{
-						outIndices.Add(baseVertex + surfIndices[i]);
-					}
-				}
-				else
-				{
-					int triVertCount = (surfVerts.Length / 3) * 3;
-					for (int i = 0; i < triVertCount; i++)
-					{
-						outIndices.Add(baseVertex + i);
-					}
-				}
-			}
+		_lastPlayerChunk = centerChunk;
+		_hasPlayerChunk = true;
+		_chunkPropRefreshTimer = ChunkPropRefreshInterval;
+		UpdateLoadedChunks(centerChunk);
+		if (_pendingPropPhysicsFrames <= 0)
+		{
+			UpdateChunkProps();
+		}
+	}
+
+	private void UpdateSpatialChunks(float dt)
+	{
+		Node3D player = ResolvePlayerNode();
+		if (player == null)
+			return;
+
+		Vector2I playerChunk = GridToChunk(WorldToGrid(player.GlobalPosition));
+		if (!_hasPlayerChunk || playerChunk != _lastPlayerChunk)
+		{
+			_lastPlayerChunk = playerChunk;
+			_hasPlayerChunk = true;
+			_chunkPropRefreshTimer = ChunkPropRefreshInterval;
+			UpdateLoadedChunks(playerChunk);
+			UpdateChunkProps();
+			return;
 		}
 
-		int childCount = node.GetChildCount();
-		for (int i = 0; i < childCount; i++)
+		_chunkPropRefreshTimer -= dt;
+		if (_chunkPropRefreshTimer <= 0.0f)
 		{
-			CollectOccluderGeometry(node.GetChild(i), localToRoot, isRoot: false, outVertices, outIndices);
+			_chunkPropRefreshTimer = ChunkPropRefreshInterval;
+			UpdateChunkProps();
+		}
+	}
+
+	private void UpdateLoadedChunks(Vector2I centerChunk)
+	{
+		_loadedChunks.Clear();
+		int radius = Mathf.Max(1, ChunkLoadDistance);
+
+		foreach (var kvp in _chunkRoots)
+		{
+			Vector2I coord = kvp.Key;
+			Node3D chunkRoot = kvp.Value;
+			bool loaded = Mathf.Abs(coord.X - centerChunk.X) <= radius && Mathf.Abs(coord.Y - centerChunk.Y) <= radius;
+			if (loaded)
+				_loadedChunks.Add(coord);
+
+			if (IsInstanceValid(chunkRoot) && chunkRoot.Visible != loaded)
+			{
+				// Toggling visibility culls distant meshes, lights, and occluders while keeping static colliders
+				// active so distant patrolling NPCs never fall through unloaded floors.
+				chunkRoot.Visible = loaded;
+			}
+		}
+	}
+
+	// Enables Continuous CD (and active simulation/visibility) only on loose world props inside loaded chunks,
+	// skipping player-held, chest-slot, satchel-stowed, or NPC-carried items.
+	private void UpdateChunkProps()
+	{
+		if (_trackedWorldProps.Count == 0)
+			return;
+
+		Player3d player3d = ResolvePlayerNode() as Player3d;
+		RigidBody3D heldBody = player3d?.HeldBody;
+		RigidBody3D chestItem = player3d?.ChestItem;
+
+		for (int i = _trackedWorldProps.Count - 1; i >= 0; i--)
+		{
+			RigidBody3D rb = _trackedWorldProps[i];
+			if (rb == null || !IsInstanceValid(rb))
+			{
+				_trackedWorldProps.RemoveAt(i);
+				_chunkFrozenProps.Remove(rb);
+				continue;
+			}
+
+			if (rb == heldBody || rb == chestItem)
+			{
+				if (!rb.ContinuousCd)
+					rb.ContinuousCd = true;
+				_chunkFrozenProps.Remove(rb);
+				continue;
+			}
+
+			// Skip stowed (satchel) or NPC-carried items that are no longer loose under _tilesRoot
+			if (rb.GetParent() != _tilesRoot || rb.CollisionLayer == 0)
+			{
+				_chunkFrozenProps.Remove(rb);
+				continue;
+			}
+
+			bool inLoadedChunk = IsChunkLoaded(GridToChunk(WorldToGrid(rb.GlobalPosition)));
+			if (inLoadedChunk)
+			{
+				if (!rb.ContinuousCd)
+					rb.ContinuousCd = true;
+				if (!rb.Visible)
+					rb.Visible = true;
+				if (_chunkFrozenProps.Remove(rb))
+				{
+					rb.LinearVelocity = Vector3.Zero;
+					rb.AngularVelocity = Vector3.Zero;
+					rb.Freeze = false;
+				}
+			}
+			else
+			{
+				if (rb.ContinuousCd)
+					rb.ContinuousCd = false;
+				if (rb.Visible)
+					rb.Visible = false;
+				if (!rb.Freeze)
+				{
+					rb.LinearVelocity = Vector3.Zero;
+					rb.AngularVelocity = Vector3.Zero;
+					rb.Freeze = true;
+					_chunkFrozenProps.Add(rb);
+				}
+			}
 		}
 	}
 

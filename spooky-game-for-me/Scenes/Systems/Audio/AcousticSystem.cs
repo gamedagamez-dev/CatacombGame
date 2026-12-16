@@ -99,6 +99,10 @@ public partial class AcousticSystem : Node
 	[Export] public float BounceEnergyRetention = 0.78f;   // Limestone tunnels bounce sound pretty well
 	[Export] public float BounceRangeMultiplier = 1.2f;    // Echoes carry slightly farther down open halls
 
+	[ExportGroup("AI Acoustics")]
+	[Export] public int AiBounceRayCount = 6;              // Fewer horizontal bounce rays for AI listeners
+	[Export] public int AiMaxWallRaySteps = 6;             // Tighter through-wall step cap for AI listeners
+
 	[ExportGroup("Collision & Debug")]
 	[Export] public uint OcclusionCollisionMask = 1;       // World geometry layer
 	[Export] public bool DebugPrintEvents = false;
@@ -147,7 +151,7 @@ public partial class AcousticSystem : Node
 
 	// Figures out how a sound reaches a listener: checks direct line-of-sight / wall thickness first,
 	// then fans out bouncing rays to see if the sound can echo around an open corridor corner.
-	public AcousticPerception EvaluatePerception(AcousticEvent soundEvent, Vector3 listenerPosition, Rid? excludeBody = null)
+	public AcousticPerception EvaluatePerception(AcousticEvent soundEvent, Vector3 listenerPosition, Rid? excludeBody = null, bool isAiListener = false)
 	{
 		float dist = soundEvent.Position.DistanceTo(listenerPosition);
 		float maxCheckRange = soundEvent.MaxRange * BounceRangeMultiplier;
@@ -183,8 +187,11 @@ public partial class AcousticSystem : Node
 		// Bump the origin up slightly so floor-level impacts (tin cans, feet) don't snag on the floor mesh
 		Vector3 rayStart = soundEvent.Position + Vector3.Up * 0.25f;
 
+		int wallStepCap = isAiListener ? Mathf.Max(2, AiMaxWallRaySteps) : Mathf.Max(2, MaxWallRaySteps);
+		int bounceRayCap = isAiListener ? Mathf.Max(4, AiBounceRayCount) : Mathf.Max(4, BounceRayCount);
+
 		// Step 1: check straight through the geometry and sum up how much solid rock is in the way
-		MeasureWallOcclusion(spaceState, rayStart, listenerPosition, exclude, out int wallCount, out float wallThickness);
+		MeasureWallOcclusion(spaceState, rayStart, listenerPosition, exclude, wallStepCap, out int wallCount, out float wallThickness);
 
 		if (wallCount == 0)
 		{
@@ -202,6 +209,7 @@ public partial class AcousticSystem : Node
 		}
 
 		// Step 2: bounce rays off nearby walls to see if the sound can travel around an open corner
+		// AI listeners use a lighter horizontal bounce fan and skip upward ceiling probes.
 		FindBestCorridorBounce(
 			spaceState,
 			rayStart,
@@ -209,6 +217,8 @@ public partial class AcousticSystem : Node
 			soundEvent.BaseLoudness,
 			soundEvent.MaxRange * BounceRangeMultiplier,
 			exclude,
+			bounceRayCap,
+			includeCeilingProbes: !isAiListener,
 			out float bounceLoudness,
 			out int bestBounces,
 			out float bestPathLength,
@@ -248,6 +258,7 @@ public partial class AcousticSystem : Node
 		Vector3 from,
 		Vector3 to,
 		Godot.Collections.Array<Rid> exclude,
+		int maxWallSteps,
 		out int wallCount,
 		out float totalThickness)
 	{
@@ -260,10 +271,10 @@ public partial class AcousticSystem : Node
 			return;
 
 		Vector3 dir = delta / totalLen;
-		var hitPoints = new List<Vector3>(MaxWallRaySteps);
+		var hitPoints = new List<Vector3>(maxWallSteps);
 		Vector3 cursor = from;
 
-		for (int i = 0; i < MaxWallRaySteps; i++)
+		for (int i = 0; i < maxWallSteps; i++)
 		{
 			if (cursor.DistanceTo(to) < 0.08f)
 				break;
@@ -338,6 +349,8 @@ public partial class AcousticSystem : Node
 		float baseLoudness,
 		float maxBounceRange,
 		Godot.Collections.Array<Rid> exclude,
+		int bounceRayCount,
+		bool includeCeilingProbes,
 		out float bestLoudness,
 		out int bestBounces,
 		out float bestPathLength,
@@ -348,7 +361,7 @@ public partial class AcousticSystem : Node
 		bestPathLength = 0.0f;
 		bestBouncePoint = sourcePos;
 
-		int rayCount = Mathf.Max(4, BounceRayCount);
+		int rayCount = Mathf.Max(4, bounceRayCount);
 		float angleStep = Mathf.Tau / rayCount;
 
 		// Aim the ray ring relative to the listener so we always sample the corridor angles cleanly
@@ -379,7 +392,7 @@ public partial class AcousticSystem : Node
 		}
 
 		// Toss in a few upward-angled probes so sound can also bounce off vaulted ceilings or over low cover
-		if (toListenerFlat.LengthSquared() > 0.001f)
+		if (includeCeilingProbes && toListenerFlat.LengthSquared() > 0.001f)
 		{
 			Vector3 forwardFlat = toListenerFlat.Normalized();
 			Vector3 rightFlat = forwardFlat.Cross(Vector3.Up).Normalized();

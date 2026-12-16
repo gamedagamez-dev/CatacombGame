@@ -87,6 +87,9 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 
 	private Flashlight _carriedFlashlight;
 	private SpotLight3D _flashlightSpot;
+	private uint _savedFlashlightLayer;
+	private uint _savedFlashlightMask;
+	private bool _hasSavedFlashlightCollision;
 
 	private float _homeDecisionTimer;
 	private float _patrolPauseTimer;
@@ -442,6 +445,155 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 				_itemScanTimer = ItemScanInterval;
 				ScanForWorldItems();
 			}
+		}
+	}
+
+	protected override void OnEnterSimplifiedSimulation()
+	{
+		_targetPickupItem = null;
+		if (CurrentRoutine == SurvivalRoutine.MovingToItem)
+		{
+			CurrentRoutine = _routineBeforePickup == SurvivalRoutine.Scavenging
+				? SurvivalRoutine.Scavenging
+				: SurvivalRoutine.Patrolling;
+		}
+		CurrentState = NpcState.Idle;
+	}
+
+	protected override void OnSetCarriedLightSimplified(bool simplified)
+	{
+		if (_carriedFlashlight != null && IsInstanceValid(_carriedFlashlight))
+		{
+			if (simplified)
+			{
+				if (!_hasSavedFlashlightCollision)
+				{
+					_savedFlashlightLayer = _carriedFlashlight.CollisionLayer;
+					_savedFlashlightMask = _carriedFlashlight.CollisionMask;
+					_hasSavedFlashlightCollision = true;
+				}
+				_carriedFlashlight.SetLightEnabled(false);
+				_carriedFlashlight.Visible = false;
+				_carriedFlashlight.Freeze = true;
+				_carriedFlashlight.LinearVelocity = Vector3.Zero;
+				_carriedFlashlight.AngularVelocity = Vector3.Zero;
+				_carriedFlashlight.CollisionLayer = 0;
+				_carriedFlashlight.CollisionMask = 0;
+			}
+			else
+			{
+				if (_hasSavedFlashlightCollision)
+				{
+					_carriedFlashlight.CollisionLayer = _savedFlashlightLayer;
+					_carriedFlashlight.CollisionMask = _savedFlashlightMask;
+				}
+				Vector3 targetPos = GetLanternAnchorWorldPos();
+				Transform3D xform = new Transform3D(Basis.LookingAt(GetEyeForward(), Vector3.Up), targetPos);
+				_carriedFlashlight.GlobalTransform = xform;
+				PhysicsServer3D.BodySetState(_carriedFlashlight.GetRid(), PhysicsServer3D.BodyState.Transform, xform);
+				PhysicsServer3D.BodySetState(_carriedFlashlight.GetRid(), PhysicsServer3D.BodyState.LinearVelocity, Vector3.Zero);
+				PhysicsServer3D.BodySetState(_carriedFlashlight.GetRid(), PhysicsServer3D.BodyState.AngularVelocity, Vector3.Zero);
+				_carriedFlashlight.Visible = true;
+				_carriedFlashlight.Freeze = false;
+				bool lightShouldBeOn = CurrentRoutine != SurvivalRoutine.Resting && CurrentState != NpcState.Hiding && !ShouldKeepLightOff();
+				_carriedFlashlight.SetLightEnabled(lightShouldBeOn);
+			}
+		}
+
+		base.OnSetCarriedLightSimplified(simplified);
+		if (!simplified && CurrentRoutine == SurvivalRoutine.Resting)
+		{
+			SetCarriedLightEnabled(false);
+		}
+	}
+
+	// Lightweight survival & patrol simulation when > SimplifiedAiChunkDistance chunks away:
+	// keeps needs depletion, inventory self-care, and corridor patrol positions moving without
+	// world-item scene-tree scanning, raycasts, or MoveAndSlide physics.
+	protected override void StepSimplifiedBehavior(float simDt)
+	{
+		UpdateNeeds(simDt);
+
+		_needsActionTimer -= simDt;
+		if (_needsActionTimer <= 0.0f)
+		{
+			_needsActionTimer = 2.0f;
+			TrySatisfyNeedsFromInventory();
+		}
+
+		switch (CurrentRoutine)
+		{
+			case SurvivalRoutine.AtHome:
+				UpdateAtHomeDecision(simDt);
+				break;
+
+			case SurvivalRoutine.Resting:
+				UpdateResting(simDt);
+				break;
+
+			case SurvivalRoutine.Patrolling:
+			case SurvivalRoutine.Scavenging:
+				if (ShouldReturnHomeNow())
+				{
+					BeginReturningHomeToStash();
+					break;
+				}
+				if (_patrolPauseTimer > 0.0f)
+				{
+					_patrolPauseTimer -= simDt;
+					if (_patrolPauseTimer <= 0.0f)
+					{
+						if (_remainingLegs > 0)
+							PickNextRoamWaypoint();
+						else
+							BeginReturningHomeToStash();
+					}
+					break;
+				}
+				AdvanceAlongPathSimplified(simDt, WalkSpeed, onArrived: () =>
+				{
+					_remainingLegs--;
+					_patrolPauseTimer = PatrolPauseDuration;
+				});
+				break;
+
+			case SurvivalRoutine.FollowSquadLeader:
+				NoiseInvestigator leader = NpcFactionCoordinator.GetSquadLeader(SquadId);
+				if (leader == null || !IsInstanceValid(leader) || leader.IsDead || leader == this)
+				{
+					if (NeedsScavengingRun())
+						BeginScavenging();
+					else
+						BeginPatrolling();
+					break;
+				}
+				float distToLeader = GlobalPosition.DistanceTo(leader.GlobalPosition);
+				if (leader is SurvivalInvestigator leaderSurv && leaderSurv.CurrentRoutine == SurvivalRoutine.Resting && distToLeader <= 3.2f)
+				{
+					if (Fatigue > 0.30f)
+						BeginResting();
+					break;
+				}
+				if (distToLeader > 2.5f)
+				{
+					_followRepathTimer -= simDt;
+					if (_followRepathTimer <= 0.0f || _pathIndex >= _path.Count)
+					{
+						_followRepathTimer = 1.5f;
+						SetPathTo(leader.GlobalPosition);
+					}
+					AdvanceAlongPathSimplified(simDt, distToLeader > 6.0f ? AlertSpeed : WalkSpeed, onArrived: null);
+				}
+				break;
+
+			case SurvivalRoutine.ReturningHomeToStash:
+				AdvanceAlongPathSimplified(simDt, WalkSpeed, ArriveAtHome);
+				break;
+
+			case SurvivalRoutine.MovingToItem:
+				_targetPickupItem = null;
+				ResumeRoutineAfterPickup();
+				break;
 		}
 	}
 
@@ -1531,7 +1683,7 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 
 	protected override void SetCarriedLightEnabled(bool enabled)
 	{
-		if (enabled && ShouldKeepLightOff())
+		if (IsSimplifiedSimulation || (enabled && ShouldKeepLightOff()))
 			enabled = false;
 
 		if (_carriedFlashlight != null && IsInstanceValid(_carriedFlashlight))

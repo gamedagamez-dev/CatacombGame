@@ -72,6 +72,8 @@ public static class NpcFactionCoordinator
 {
 	private static readonly Dictionary<int, NpcSquad> Squads = new();
 	private static readonly Dictionary<(int, int), (CataphileEncounterReaction Reaction, double ExpiresAt)> CataphileEncounters = new();
+	private static readonly List<NoiseInvestigator> AllNpcs = new();
+	private static readonly Dictionary<(ulong, ulong), double> DistantEncounterCooldowns = new();
 	private static readonly RandomNumberGenerator Rng = new();
 	private static int _nextSquadId = 1;
 
@@ -84,7 +86,56 @@ public static class NpcFactionCoordinator
 	{
 		Squads.Clear();
 		CataphileEncounters.Clear();
+		AllNpcs.Clear();
+		DistantEncounterCooldowns.Clear();
 		_nextSquadId = 1;
+	}
+
+	public static void RegisterNpc(NoiseInvestigator npc)
+	{
+		if (npc != null && !AllNpcs.Contains(npc))
+		{
+			AllNpcs.Add(npc);
+		}
+	}
+
+	public static void UnregisterNpc(NoiseInvestigator npc)
+	{
+		if (npc != null)
+		{
+			AllNpcs.Remove(npc);
+		}
+	}
+
+	public static IReadOnlyList<NoiseInvestigator> GetAllLiveNpcs()
+	{
+		for (int i = AllNpcs.Count - 1; i >= 0; i--)
+		{
+			NoiseInvestigator npc = AllNpcs[i];
+			if (npc == null || !GodotObject.IsInstanceValid(npc) || npc.IsDead)
+			{
+				AllNpcs.RemoveAt(i);
+			}
+		}
+		return AllNpcs;
+	}
+
+	// Rate-limits simplified distant NPC-to-NPC encounters per pair so both sides don't double-resolve in the same tick.
+	public static bool CanResolveDistantPairEncounter(NoiseInvestigator a, NoiseInvestigator b, double cooldownSeconds = 4.0)
+	{
+		if (a == null || b == null)
+			return false;
+
+		ulong idA = a.GetInstanceId();
+		ulong idB = b.GetInstanceId();
+		var key = idA < idB ? (idA, idB) : (idB, idA);
+		double now = Time.GetTicksMsec() * 0.001;
+
+		if (DistantEncounterCooldowns.TryGetValue(key, out double nextAllowed) && now < nextAllowed)
+			return false;
+
+		DistantEncounterCooldowns[key] = now + cooldownSeconds;
+		return true;
 	}
 
 	public static NpcSquad CreateSquad(NpcFaction faction, Vector3 homePosition)

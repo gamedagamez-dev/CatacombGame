@@ -13,7 +13,8 @@ public enum AiItemCategory
 	Oil = 5,
 	Junk = 6,
 	Weapon = 7,
-	Medical = 8
+	Medical = 8,
+	Utility = 9
 }
 
 public interface IAiValuableItem

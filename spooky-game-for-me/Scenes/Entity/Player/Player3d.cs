@@ -527,6 +527,8 @@ public partial class Player3d : RigidBody3D
 				heldConsumable.Consume(this);
 			else if (_heldBody is FuelSupplyItem heldFuel)
 				heldFuel.TryUse(this);
+			else if (_heldBody is WallMarkerItem || _heldBody is CompassItem)
+				return;
 			else
 				TrySwingHeldItem();
 		}
@@ -576,6 +578,7 @@ public partial class Player3d : RigidBody3D
 		UpdateStamina(dt);
 		UpdateHeadbobAndCameraShake(dt);
 		UpdateFootstepAcoustics(dt);
+		UpdateWallMarkers(dt);
 		UpdateGrabbedBody(dt);
 		UpdateChestItem(dt);
 		UpdateCombatAndHands(dt);
@@ -1412,6 +1415,27 @@ public partial class Player3d : RigidBody3D
 			return;
 		}
 
+		if (_chestItem is CompassItem)
+		{
+			Vector3 idealHoldWorld = _camera.ToGlobal(new Vector3(-0.18f, -0.14f, -0.36f));
+			Vector3 safeTarget = GetSafeHoldPosition(camPos, idealHoldWorld, 0.10f);
+			Basis compassBasis = _camera.GlobalTransform.Basis * Basis.FromEuler(new Vector3(Mathf.DegToRad(28.0f), 0.0f, 0.0f));
+			DriveAlignedChestItem(dt, safeTarget, compassBasis);
+			return;
+		}
+
+		if (_chestItem is WallMarkerItem chestMarker)
+		{
+			float pushFwd = chestMarker.IsActivelyDrawing ? -0.12f : 0.0f;
+			Vector3 idealHoldWorld = _camera.ToGlobal(new Vector3(-0.22f, -0.16f, -0.44f + pushFwd));
+			Vector3 safeTarget = GetSafeHoldPosition(camPos, idealHoldWorld, 0.12f);
+			Basis markerBasis = chestMarker.Kind == WallMarkerItem.MarkerKind.Chalk
+				? _camera.GlobalTransform.Basis * Basis.FromEuler(new Vector3(Mathf.DegToRad(-72.0f), 0.0f, Mathf.DegToRad(14.0f)))
+				: _camera.GlobalTransform.Basis * Basis.FromEuler(new Vector3(Mathf.DegToRad(-14.0f), 0.0f, Mathf.DegToRad(8.0f)));
+			DriveAlignedChestItem(dt, safeTarget, markerBasis);
+			return;
+		}
+
 		// Generic offhand props (batteries, oil canisters, rations, cans): fixed offhand hold distance
 		Vector3 genericIdeal = (IsSatchelOpen && _satchel != null && _satchel.TryGetChestPocketAnchorWorld(out Vector3 anchorPos, out Basis anchorBasis))
 			? anchorPos + anchorBasis.Y * 0.03f
@@ -1514,6 +1538,16 @@ public partial class Player3d : RigidBody3D
 			_heldDistance = 0.52f;
 			_grabTarget.Position = new Vector3(0.22f, -0.15f, -_heldDistance);
 		}
+		else if (body is WallMarkerItem)
+		{
+			_heldDistance = 0.48f;
+			_grabTarget.Position = new Vector3(0.20f, -0.14f, -_heldDistance);
+		}
+		else if (body is CompassItem)
+		{
+			_heldDistance = 0.36f;
+			_grabTarget.Position = new Vector3(0.15f, -0.13f, -_heldDistance);
+		}
 		else
 		{
 			_heldDistance = 0.95f;
@@ -1552,6 +1586,16 @@ public partial class Player3d : RigidBody3D
 				// Hold the knife low and forward-right so the blade points ahead
 				_heldDistance = 0.52f;
 				_grabTarget.Position = new Vector3(0.22f, -0.15f, -_heldDistance);
+			}
+			else if (body is WallMarkerItem)
+			{
+				_heldDistance = 0.48f;
+				_grabTarget.Position = new Vector3(0.20f, -0.14f, -_heldDistance);
+			}
+			else if (body is CompassItem)
+			{
+				_heldDistance = 0.36f;
+				_grabTarget.Position = new Vector3(0.15f, -0.13f, -_heldDistance);
 			}
 			else
 			{
@@ -1715,6 +1759,18 @@ public partial class Player3d : RigidBody3D
 		if (_heldBody is Knife)
 		{
 			UpdateHeldKnife(dt);
+			return;
+		}
+
+		if (_heldBody is WallMarkerItem)
+		{
+			UpdateHeldWallMarker(dt);
+			return;
+		}
+
+		if (_heldBody is CompassItem)
+		{
+			UpdateHeldCompass(dt);
 			return;
 		}
 
@@ -1965,10 +2021,124 @@ public partial class Player3d : RigidBody3D
 		return spaceState.IntersectRay(query).Count > 0;
 	}
 
+	private void UpdateWallMarkers(float dt)
+	{
+		bool canUse = !IsSatchelOpen && !IsNotebookOpen && !IsIncapacitated && !_isNoclip && !_isResting;
+
+		if (_heldBody is WallMarkerItem heldMarker && IsInstanceValid(heldMarker))
+		{
+			bool wantDraw = canUse && Input.IsActionPressed("use_item");
+			heldMarker.UpdateDrawing(this, _camera, dt, wantDraw);
+		}
+
+		if (_chestItem is WallMarkerItem chestMarker && IsInstanceValid(chestMarker))
+		{
+			bool wantDraw = canUse && Input.IsActionPressed("use_offhand");
+			chestMarker.UpdateDrawing(this, _camera, dt, wantDraw);
+		}
+	}
+
+	private void UpdateHeldWallMarker(float dt)
+	{
+		var marker = _heldBody as WallMarkerItem;
+		float pushForward = (marker != null && marker.IsActivelyDrawing) ? 0.14f : 0.0f;
+		Vector3 idealHoldWorld = _grabTarget.GlobalPosition + (-_camera.GlobalTransform.Basis.Z) * pushForward;
+		Basis aimBasis = marker != null && marker.Kind == WallMarkerItem.MarkerKind.Chalk
+			? _camera.GlobalTransform.Basis * Basis.FromEuler(new Vector3(Mathf.DegToRad(-72.0f), 0.0f, Mathf.DegToRad(-12.0f)))
+			: _camera.GlobalTransform.Basis * Basis.FromEuler(new Vector3(Mathf.DegToRad(-14.0f), 0.0f, Mathf.DegToRad(-8.0f)));
+		DriveAlignedHeldItem(dt, idealHoldWorld, aimBasis, wallMargin: 0.12f);
+	}
+
+	private void UpdateHeldCompass(float dt)
+	{
+		Vector3 idealHoldWorld = _grabTarget.GlobalPosition;
+		// Tilt the compass face 28 degrees toward the player so the North (+Z) needle is effortless to read
+		Basis aimBasis = _camera.GlobalTransform.Basis * Basis.FromEuler(new Vector3(Mathf.DegToRad(28.0f), 0.0f, 0.0f));
+		DriveAlignedHeldItem(dt, idealHoldWorld, aimBasis, wallMargin: 0.10f);
+	}
+
+	private void DriveAlignedHeldItem(float dt, Vector3 idealHoldWorld, Basis aimBasis, float wallMargin)
+	{
+		Vector3 camPos = _camera.GlobalPosition;
+		Vector3 safeTarget = GetSafeHoldPosition(camPos, idealHoldWorld, wallMargin);
+		float distToTarget = _heldBody.GlobalPosition.DistanceTo(safeTarget);
+		bool blockedByWall = IsLineBlocked(camPos, _heldBody.GlobalPosition);
+
+		if (blockedByWall || distToTarget > 0.70f)
+			_heldStuckTimer += dt;
+		else
+			_heldStuckTimer = 0.0f;
+
+		if ((blockedByWall && _heldStuckTimer >= 0.16f) || distToTarget > 1.35f || _heldStuckTimer >= 0.45f)
+		{
+			Transform3D recovered = new Transform3D(aimBasis, safeTarget);
+			_heldBody.GlobalTransform = recovered;
+			PhysicsServer3D.BodySetState(_heldBody.GetRid(), PhysicsServer3D.BodyState.Transform, recovered);
+			PhysicsServer3D.BodySetState(_heldBody.GetRid(), PhysicsServer3D.BodyState.LinearVelocity, LinearVelocity);
+			PhysicsServer3D.BodySetState(_heldBody.GetRid(), PhysicsServer3D.BodyState.AngularVelocity, Vector3.Zero);
+			_heldStuckTimer = 0.0f;
+			return;
+		}
+
+		Vector3 toTarget = safeTarget - _heldBody.GlobalPosition;
+		Vector3 relativeVel = _heldBody.LinearVelocity - LinearVelocity;
+		float bodyMass = Mathf.Max(_heldBody.Mass, 0.04f);
+		Vector3 force = (toTarget * (GrabStiffness * 1.55f) - relativeVel * (GrabDamping * 1.1f) + Vector3.Up * 9.8f) * bodyMass;
+		if (force.Length() > MaxGrabForce)
+			force = force.Normalized() * MaxGrabForce;
+		_heldBody.ApplyCentralForce(force);
+
+		Quaternion targetRot = aimBasis.GetRotationQuaternion();
+		Quaternion currentRot = _heldBody.GlobalTransform.Basis.GetRotationQuaternion();
+		Quaternion deltaRot = targetRot * currentRot.Inverse();
+		if (deltaRot.W < 0.0f)
+			deltaRot = -deltaRot;
+
+		float angle = deltaRot.GetAngle();
+		_heldBody.AngularVelocity = angle > 0.001f ? deltaRot.GetAxis() * (angle * HeldItemAlignSpeed) : Vector3.Zero;
+	}
+
+	private void DriveAlignedChestItem(float dt, Vector3 safeTarget, Basis aimBasis)
+	{
+		Vector3 camPos = _camera.GlobalPosition;
+		float distToTarget = _chestItem.GlobalPosition.DistanceTo(safeTarget);
+		bool blockedByWall = IsLineBlocked(camPos, _chestItem.GlobalPosition);
+
+		if (blockedByWall || distToTarget > 0.70f)
+			_chestStuckTimer += dt;
+		else
+			_chestStuckTimer = 0.0f;
+
+		if ((blockedByWall && _chestStuckTimer >= 0.16f) || distToTarget > 1.35f || _chestStuckTimer >= 0.45f)
+		{
+			SnapChestItem(safeTarget, aimBasis);
+			return;
+		}
+
+		Vector3 toTarget = safeTarget - _chestItem.GlobalPosition;
+		Vector3 relativeVel = _chestItem.LinearVelocity - LinearVelocity;
+		float bodyMass = Mathf.Max(_chestItem.Mass, 0.04f);
+		Vector3 force = (toTarget * (GrabStiffness * 1.55f) - relativeVel * (GrabDamping * 1.1f) + Vector3.Up * 9.8f) * bodyMass;
+		if (force.Length() > MaxGrabForce)
+			force = force.Normalized() * MaxGrabForce;
+		_chestItem.ApplyCentralForce(force);
+
+		Quaternion targetRot = aimBasis.GetRotationQuaternion();
+		Quaternion currentRot = _chestItem.GlobalTransform.Basis.GetRotationQuaternion();
+		Quaternion deltaRot = targetRot * currentRot.Inverse();
+		if (deltaRot.W < 0.0f)
+			deltaRot = -deltaRot;
+
+		float angle = deltaRot.GetAngle();
+		_chestItem.AngularVelocity = angle > 0.001f ? deltaRot.GetAxis() * (angle * HeldItemAlignSpeed) : Vector3.Zero;
+	}
+
 	private void ReleaseGrabbedBody()
 	{
 		if (_heldBody != null && IsInstanceValid(_heldBody))
 		{
+			if (_heldBody is WallMarkerItem marker)
+				marker.ResetStroke();
 			RemoveCollisionExceptionWith(_heldBody);
 			if (HasChestItem)
 				_heldBody.RemoveCollisionExceptionWith(_chestItem);
@@ -2173,6 +2343,10 @@ public partial class Player3d : RigidBody3D
 			return new Vector3(0.0f, -0.01f, 0.04f);
 		if (item is Knife)
 			return new Vector3(0.0f, -0.01f, 0.06f);
+		if (item is CompassItem)
+			return new Vector3(0.0f, -0.022f, 0.0f);
+		if (item is WallMarkerItem marker)
+			return marker.Kind == WallMarkerItem.MarkerKind.SprayPaint ? new Vector3(0.0f, -0.03f, 0.0f) : new Vector3(0.0f, -0.02f, 0.0f);
 		return new Vector3(0.0f, -0.02f, 0.0f);
 	}
 
