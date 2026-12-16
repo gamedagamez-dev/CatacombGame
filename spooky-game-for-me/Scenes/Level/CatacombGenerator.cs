@@ -61,6 +61,32 @@ public partial class CatacombGenerator : Node3D
 		}
 	}
 
+	private sealed class PendingPropPlacement
+	{
+		public readonly Node3D Item;
+		public readonly Vector3 AnchorLocalPos;
+		public readonly Vector3 DesiredLocalPos;
+		public readonly float HalfHeight;
+		public readonly float WallClearanceRadius;
+		public readonly bool SnapToFloorAndClearWalls;
+
+		public PendingPropPlacement(
+			Node3D item,
+			Vector3 anchorLocalPos,
+			Vector3 desiredLocalPos,
+			float halfHeight,
+			float wallClearanceRadius,
+			bool snapToFloorAndClearWalls)
+		{
+			Item = item;
+			AnchorLocalPos = anchorLocalPos;
+			DesiredLocalPos = desiredLocalPos;
+			HalfHeight = halfHeight;
+			WallClearanceRadius = wallClearanceRadius;
+			SnapToFloorAndClearWalls = snapToFloorAndClearWalls;
+		}
+	}
+
 	private static readonly (Vector2I Offset, DirMask Dir, DirMask Opposite)[] Directions =
 	{
 		(new Vector2I(0, -1), DirMask.North, DirMask.South),
@@ -164,12 +190,27 @@ public partial class CatacombGenerator : Node3D
 	private readonly HashSet<Vector2I> _crawlspaceCells = new();
 	// Cached ArrayOccluder3D built once per modular PackedScene so every tile instance shares it
 	private readonly Dictionary<PackedScene, ArrayOccluder3D> _pieceOccluderCache = new();
+	// Props held frozen until Jolt finishes registering newly spawned static GLB floor/wall colliders
+	private readonly List<PendingPropPlacement> _pendingProps = new();
+	private int _pendingPropPhysicsFrames;
 
 	public override void _Ready()
 	{
 		LoadDefaultPiecesIfUnset();
 		BuildVariantPools();
 		Generate();
+	}
+
+	public override void _PhysicsProcess(double delta)
+	{
+		if (_pendingPropPhysicsFrames <= 0)
+			return;
+
+		_pendingPropPhysicsFrames--;
+		if (_pendingPropPhysicsFrames == 0)
+		{
+			FinalizeSpawnedProps();
+		}
 	}
 
 	public void Generate()
@@ -180,6 +221,8 @@ public partial class CatacombGenerator : Node3D
 			_tilesRoot.QueueFree();
 		}
 
+		_pendingProps.Clear();
+		_pendingPropPhysicsFrames = 0;
 		_tilesRoot = new Node3D { Name = "GeneratedTiles" };
 		AddChild(_tilesRoot);
 
@@ -417,7 +460,13 @@ public partial class CatacombGenerator : Node3D
 			SpawnWorldKnives(cells, rng);
 		}
 
-		// 7. Defer player teleport by one frame so Jolt has finished registering all static floor colliders
+		// 7. Wait two physics frames so Jolt finishes registering all static GLB floor/wall colliders before settling props
+		if (_pendingProps.Count > 0)
+		{
+			_pendingPropPhysicsFrames = 2;
+		}
+
+		// Defer player teleport by one frame so Jolt has finished registering all static floor colliders
 		CallDeferred(nameof(PlacePlayerAtSpawn));
 	}
 
@@ -806,38 +855,44 @@ public partial class CatacombGenerator : Node3D
 
 	private void SpawnStarterFlashlightItem()
 	{
+		Vector3 spawnCenter = GridToWorld(SpawnCell);
+		Vector3 desiredPos = spawnCenter + new Vector3(0.26f, 0.16f, -0.42f);
 		Node3D flashlight = FlashlightScene.Instantiate<Node3D>();
 		flashlight.Name = "StarterFlashlight";
-		flashlight.Position = GridToWorld(SpawnCell) + new Vector3(0.35f, 0.25f, -0.85f);
+		flashlight.Position = desiredPos;
 		flashlight.Rotation = new Vector3(0.0f, Mathf.DegToRad(22.0f), 0.0f);
-		_tilesRoot.AddChild(flashlight);
+		RegisterSpawnedProp(flashlight, spawnCenter, desiredPos, halfHeight: 0.055f, wallClearanceRadius: 0.14f, snapToFloorAndClearWalls: true);
 	}
 
 	private void SpawnStarterBatteryItem()
 	{
+		Vector3 spawnCenter = GridToWorld(SpawnCell);
+		Vector3 desiredPos = spawnCenter + new Vector3(0.36f, 0.14f, -0.30f);
 		Node3D battery = BatteryScene.Instantiate<Node3D>();
 		battery.Name = "StarterBattery";
-		battery.Position = GridToWorld(SpawnCell) + new Vector3(0.50f, 0.05f, -0.82f);
+		battery.Position = desiredPos;
 		battery.Rotation = new Vector3(0.0f, Mathf.DegToRad(35.0f), Mathf.DegToRad(90.0f));
-		_tilesRoot.AddChild(battery);
+		RegisterSpawnedProp(battery, spawnCenter, desiredPos, halfHeight: 0.036f, wallClearanceRadius: 0.09f, snapToFloorAndClearWalls: true);
 	}
 
 	private void SpawnStarterTinCanItems()
 	{
+		Vector3 spawnCenter = GridToWorld(SpawnCell);
 		Vector3[] offsets =
 		{
-			new Vector3(-0.45f, 0.2f, -0.75f),
-			new Vector3(-0.22f, 0.2f, -0.95f)
+			new Vector3(-0.34f, 0.16f, -0.36f),
+			new Vector3(-0.18f, 0.16f, -0.46f)
 		};
 
 		for (int i = 0; i < offsets.Length; i++)
 		{
+			Vector3 desiredPos = spawnCenter + offsets[i];
 			Node3D can = TinCanScene.Instantiate<Node3D>();
 			can.Name = $"StarterTinCan_{i + 1}";
-			can.Position = GridToWorld(SpawnCell) + offsets[i];
+			can.Position = desiredPos;
 			// Lay the second can on its side so they look naturally tossed on the floor
 			can.Rotation = new Vector3(0.0f, Mathf.DegToRad(i * 45.0f), i == 1 ? Mathf.DegToRad(90.0f) : 0.0f);
-			_tilesRoot.AddChild(can);
+			RegisterSpawnedProp(can, spawnCenter, desiredPos, halfHeight: i == 1 ? 0.045f : 0.065f, wallClearanceRadius: 0.09f, snapToFloorAndClearWalls: true);
 		}
 	}
 
@@ -862,14 +917,14 @@ public partial class CatacombGenerator : Node3D
 				: 1;
 
 			// Keep cans tighter to the center in narrow halls so they never clip into corridor walls
-			float spread = CountBits(kvp.Value) >= 3 ? 0.80f : 0.58f;
+			float spread = CountBits(kvp.Value) >= 3 ? 0.65f : 0.42f;
 			Vector3 tileCenter = GridToWorld(cell);
 
 			for (int i = 0; i < canCount; i++)
 			{
 				float ox = rng.RandfRange(-spread, spread);
 				float oz = rng.RandfRange(-spread, spread);
-				SpawnLooseTinCan(tileCenter + new Vector3(ox, 0.0f, oz), rng, ++spawnedCount);
+				SpawnLooseTinCan(tileCenter, tileCenter + new Vector3(ox, 0.0f, oz), rng, ++spawnedCount);
 			}
 		}
 
@@ -884,24 +939,24 @@ public partial class CatacombGenerator : Node3D
 			for (int i = 0; i < landmarkCans; i++)
 			{
 				float angle = rng.RandfRange(0.0f, Mathf.Tau);
-				float radius = rng.RandfRange(1.25f, 2.0f);
+				float radius = rng.RandfRange(1.25f, 1.95f);
 				Vector3 offset = new Vector3(Mathf.Cos(angle) * radius, 0.0f, Mathf.Sin(angle) * radius);
-				SpawnLooseTinCan(landmarkLocalCenter + offset, rng, ++spawnedCount);
+				SpawnLooseTinCan(landmarkLocalCenter, landmarkLocalCenter + offset, rng, ++spawnedCount);
 			}
 		}
 	}
 
-	private void SpawnLooseTinCan(Vector3 floorLocalPos, RandomNumberGenerator rng, int index)
+	private void SpawnLooseTinCan(Vector3 anchorLocalPos, Vector3 floorLocalPos, RandomNumberGenerator rng, int index)
 	{
 		bool onSide = rng.Randf() < 0.55f;
-		// Spawn just above the stone floor so gravity settles the can quietly below the sound threshold
-		float restY = onSide ? 0.06f : 0.085f;
+		float halfHeight = onSide ? 0.045f : 0.065f;
+		Vector3 desiredPos = new Vector3(floorLocalPos.X, halfHeight + 0.09f, floorLocalPos.Z);
 
 		Node3D can = TinCanScene.Instantiate<Node3D>();
 		can.Name = $"WorldTinCan_{index}";
-		can.Position = new Vector3(floorLocalPos.X, restY, floorLocalPos.Z);
+		can.Position = desiredPos;
 		can.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), onSide ? Mathf.DegToRad(90.0f) : 0.0f);
-		_tilesRoot.AddChild(can);
+		RegisterSpawnedProp(can, anchorLocalPos, desiredPos, halfHeight, wallClearanceRadius: 0.09f, snapToFloorAndClearWalls: true);
 	}
 
 	// Drops a starter ration and water bottle in the spawn room so the player can test them right away.
@@ -911,20 +966,22 @@ public partial class CatacombGenerator : Node3D
 
 		if (FoodConsumableScene != null)
 		{
+			Vector3 desiredPos = spawnCenter + new Vector3(0.28f, 0.14f, -0.14f);
 			Node3D food = FoodConsumableScene.Instantiate<Node3D>();
 			food.Name = "StarterFoodRation";
-			food.Position = spawnCenter + new Vector3(0.62f, 0.12f, -0.58f);
+			food.Position = desiredPos;
 			food.Rotation = new Vector3(0.0f, Mathf.DegToRad(-18.0f), 0.0f);
-			_tilesRoot.AddChild(food);
+			RegisterSpawnedProp(food, spawnCenter, desiredPos, halfHeight: 0.036f, wallClearanceRadius: 0.12f, snapToFloorAndClearWalls: true);
 		}
 
 		if (WaterConsumableScene != null)
 		{
+			Vector3 desiredPos = spawnCenter + new Vector3(0.40f, 0.20f, -0.18f);
 			Node3D water = WaterConsumableScene.Instantiate<Node3D>();
 			water.Name = "StarterWaterBottle";
-			water.Position = spawnCenter + new Vector3(0.84f, 0.16f, -0.68f);
+			water.Position = desiredPos;
 			water.Rotation = new Vector3(0.0f, Mathf.DegToRad(14.0f), 0.0f);
-			_tilesRoot.AddChild(water);
+			RegisterSpawnedProp(water, spawnCenter, desiredPos, halfHeight: 0.11f, wallClearanceRadius: 0.09f, snapToFloorAndClearWalls: true);
 		}
 	}
 
@@ -964,51 +1021,55 @@ public partial class CatacombGenerator : Node3D
 
 		if (FoodConsumableScene != null)
 		{
+			Vector3 pos = pivotXform * new Vector3(1.78f, 0.64f, 2.58f);
 			Node3D food = FoodConsumableScene.Instantiate<Node3D>();
 			food.Name = $"{namePrefix}_FoodRation";
-			food.Position = pivotXform * new Vector3(1.78f, 0.62f, 2.58f);
+			food.Position = pos;
 			food.Rotation = new Vector3(0.0f, yaw + Mathf.DegToRad(12.0f), 0.0f);
-			_tilesRoot.AddChild(food);
+			RegisterSpawnedProp(food, pos, pos, halfHeight: 0.036f, wallClearanceRadius: 0.12f, snapToFloorAndClearWalls: false);
 		}
 
 		if (WaterConsumableScene != null)
 		{
+			Vector3 pos = pivotXform * new Vector3(2.26f, 0.70f, 2.60f);
 			Node3D water = WaterConsumableScene.Instantiate<Node3D>();
 			water.Name = $"{namePrefix}_WaterBottle";
-			water.Position = pivotXform * new Vector3(2.26f, 0.68f, 2.60f);
+			water.Position = pos;
 			water.Rotation = new Vector3(0.0f, yaw - Mathf.DegToRad(20.0f), 0.0f);
-			_tilesRoot.AddChild(water);
+			RegisterSpawnedProp(water, pos, pos, halfHeight: 0.11f, wallClearanceRadius: 0.09f, snapToFloorAndClearWalls: false);
 		}
 
 		// Guaranteed bandage sitting on the survival room shelf
 		if (BandageScene != null)
 		{
+			Vector3 pos = pivotXform * new Vector3(2.58f, 0.64f, 2.74f);
 			Node3D bandage = BandageScene.Instantiate<Node3D>();
 			bandage.Name = $"{namePrefix}_Bandage";
-			bandage.Position = pivotXform * new Vector3(2.58f, 0.62f, 2.74f);
+			bandage.Position = pos;
 			bandage.Rotation = new Vector3(0.0f, yaw + Mathf.DegToRad(26.0f), 0.0f);
-			_tilesRoot.AddChild(bandage);
+			RegisterSpawnedProp(bandage, pos, pos, halfHeight: 0.045f, wallClearanceRadius: 0.09f, snapToFloorAndClearWalls: false);
 		}
 
 		// Guaranteed oil lantern sitting on the survival room shelf
 		if (OilLanternScene != null)
 		{
+			Vector3 pos = pivotXform * new Vector3(1.36f, 0.72f, 2.54f);
 			Node3D lantern = OilLanternScene.Instantiate<Node3D>();
 			lantern.Name = $"{namePrefix}_OilLantern";
-			lantern.Position = pivotXform * new Vector3(1.36f, 0.70f, 2.54f);
+			lantern.Position = pos;
 			lantern.Rotation = new Vector3(0.0f, yaw + Mathf.DegToRad(18.0f), 0.0f);
-			_tilesRoot.AddChild(lantern);
+			RegisterSpawnedProp(lantern, pos, pos, halfHeight: 0.13f, wallClearanceRadius: 0.12f, snapToFloorAndClearWalls: false);
 		}
 	}
 
-	// Spawns single-use batteries (very rare in deadends, more common in landmarks) and
-	// 3-use oil canisters (even rarer in both deadends and landmarks).
+	// Spawns single-use batteries (rare in deadends, more common in landmarks) and
+	// 3-use oil canisters (rarer in both deadends and landmarks).
 	private void SpawnWorldFuelSupplies(Dictionary<Vector2I, DirMask> cells, RandomNumberGenerator rng)
 	{
 		int batteryCount = 0;
 		int canisterCount = 0;
 
-		// 1. Deadends only: very rare batteries and even rarer oil canisters
+		// 1. Deadends only: batteries and rarer oil canisters
 		foreach (var kvp in cells)
 		{
 			Vector2I cell = kvp.Key;
@@ -1016,24 +1077,26 @@ public partial class CatacombGenerator : Node3D
 				continue;
 
 			Vector3 tileCenter = GridToWorld(cell);
-			float ox = rng.RandfRange(-0.42f, 0.42f);
-			float oz = rng.RandfRange(-0.42f, 0.42f);
+			float ox = rng.RandfRange(-0.34f, 0.34f);
+			float oz = rng.RandfRange(-0.34f, 0.34f);
 
 			if (OilCanisterScene != null && rng.Randf() < DeadendOilCanisterChance)
 			{
+				Vector3 desiredPos = new Vector3(tileCenter.X + ox, 0.20f, tileCenter.Z + oz);
 				Node3D canister = OilCanisterScene.Instantiate<Node3D>();
 				canister.Name = $"DeadendOilCanister_{++canisterCount}";
-				canister.Position = new Vector3(tileCenter.X + ox, 0.12f, tileCenter.Z + oz);
+				canister.Position = desiredPos;
 				canister.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), 0.0f);
-				_tilesRoot.AddChild(canister);
+				RegisterSpawnedProp(canister, tileCenter, desiredPos, halfHeight: 0.105f, wallClearanceRadius: 0.11f, snapToFloorAndClearWalls: true);
 			}
 			else if (BatteryScene != null && rng.Randf() < DeadendBatteryChance)
 			{
+				Vector3 desiredPos = new Vector3(tileCenter.X + ox, 0.14f, tileCenter.Z + oz);
 				Node3D battery = BatteryScene.Instantiate<Node3D>();
 				battery.Name = $"DeadendBattery_{++batteryCount}";
-				battery.Position = new Vector3(tileCenter.X + ox, 0.05f, tileCenter.Z + oz);
+				battery.Position = desiredPos;
 				battery.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), Mathf.DegToRad(90.0f));
-				_tilesRoot.AddChild(battery);
+				RegisterSpawnedProp(battery, tileCenter, desiredPos, halfHeight: 0.036f, wallClearanceRadius: 0.09f, snapToFloorAndClearWalls: true);
 			}
 		}
 
@@ -1046,22 +1109,24 @@ public partial class CatacombGenerator : Node3D
 				if (BatteryScene != null && rng.Randf() < LandmarkBatteryChance)
 				{
 					float angle = rng.RandfRange(0.0f, Mathf.Tau);
-					float radius = rng.RandfRange(1.2f, 1.95f);
+					float radius = rng.RandfRange(1.1f, 1.85f);
+					Vector3 desiredPos = landmarkCenter + new Vector3(Mathf.Cos(angle) * radius, 0.14f, Mathf.Sin(angle) * radius);
 					Node3D battery = BatteryScene.Instantiate<Node3D>();
 					battery.Name = $"LandmarkBattery_{++batteryCount}";
-					battery.Position = landmarkCenter + new Vector3(Mathf.Cos(angle) * radius, 0.05f, Mathf.Sin(angle) * radius);
+					battery.Position = desiredPos;
 					battery.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), Mathf.DegToRad(90.0f));
-					_tilesRoot.AddChild(battery);
+					RegisterSpawnedProp(battery, landmarkCenter, desiredPos, halfHeight: 0.036f, wallClearanceRadius: 0.09f, snapToFloorAndClearWalls: true);
 				}
 				if (OilCanisterScene != null && rng.Randf() < LandmarkOilCanisterChance)
 				{
 					float angle = rng.RandfRange(0.0f, Mathf.Tau);
-					float radius = rng.RandfRange(1.35f, 2.0f);
+					float radius = rng.RandfRange(1.25f, 1.9f);
+					Vector3 desiredPos = landmarkCenter + new Vector3(Mathf.Cos(angle) * radius, 0.20f, Mathf.Sin(angle) * radius);
 					Node3D canister = OilCanisterScene.Instantiate<Node3D>();
 					canister.Name = $"LandmarkOilCanister_{++canisterCount}";
-					canister.Position = landmarkCenter + new Vector3(Mathf.Cos(angle) * radius, 0.12f, Mathf.Sin(angle) * radius);
+					canister.Position = desiredPos;
 					canister.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), 0.0f);
-					_tilesRoot.AddChild(canister);
+					RegisterSpawnedProp(canister, landmarkCenter, desiredPos, halfHeight: 0.105f, wallClearanceRadius: 0.11f, snapToFloorAndClearWalls: true);
 				}
 			}
 			else if (lm.Pivot != null)
@@ -1070,19 +1135,21 @@ public partial class CatacombGenerator : Node3D
 				float yaw = lm.Pivot.Rotation.Y;
 				if (BatteryScene != null && rng.Randf() < LandmarkBatteryChance)
 				{
+					Vector3 pos = pivotXform * new Vector3(2.68f, 0.64f, 2.48f);
 					Node3D battery = BatteryScene.Instantiate<Node3D>();
 					battery.Name = $"SurvivalRoomBattery_{++batteryCount}";
-					battery.Position = pivotXform * new Vector3(2.68f, 0.62f, 2.48f);
+					battery.Position = pos;
 					battery.Rotation = new Vector3(0.0f, yaw + Mathf.DegToRad(35.0f), Mathf.DegToRad(90.0f));
-					_tilesRoot.AddChild(battery);
+					RegisterSpawnedProp(battery, pos, pos, halfHeight: 0.036f, wallClearanceRadius: 0.09f, snapToFloorAndClearWalls: false);
 				}
 				if (OilCanisterScene != null && rng.Randf() < LandmarkOilCanisterChance)
 				{
+					Vector3 pos = pivotXform * new Vector3(2.82f, 0.20f, 1.82f);
 					Node3D canister = OilCanisterScene.Instantiate<Node3D>();
 					canister.Name = $"SurvivalRoomOilCanister_{++canisterCount}";
-					canister.Position = pivotXform * new Vector3(2.82f, 0.12f, 1.82f);
+					canister.Position = pos;
 					canister.Rotation = new Vector3(0.0f, yaw - Mathf.DegToRad(15.0f), 0.0f);
-					_tilesRoot.AddChild(canister);
+					RegisterSpawnedProp(canister, pos, pos, halfHeight: 0.105f, wallClearanceRadius: 0.11f, snapToFloorAndClearWalls: false);
 				}
 			}
 		}
@@ -1106,9 +1173,9 @@ public partial class CatacombGenerator : Node3D
 					continue;
 
 				Vector3 tileCenter = GridToWorld(cell);
-				float ox = rng.RandfRange(-0.40f, 0.40f);
-				float oz = rng.RandfRange(-0.40f, 0.40f);
-				SpawnLooseKnife(new Vector3(tileCenter.X + ox, 0.04f, tileCenter.Z + oz), rng, ++spawnedCount);
+				float ox = rng.RandfRange(-0.34f, 0.34f);
+				float oz = rng.RandfRange(-0.34f, 0.34f);
+				SpawnLooseKnife(tileCenter, new Vector3(tileCenter.X + ox, 0.14f, tileCenter.Z + oz), rng, ++spawnedCount);
 			}
 		}
 
@@ -1122,19 +1189,19 @@ public partial class CatacombGenerator : Node3D
 
 				Vector3 landmarkCenter = GridToWorld(lm.Origin) + new Vector3(TileSize * 0.5f, 0.0f, TileSize * 0.5f);
 				float angle = rng.RandfRange(0.0f, Mathf.Tau);
-				float radius = lm.IsSurvivalRoom ? rng.RandfRange(1.1f, 1.85f) : rng.RandfRange(1.25f, 1.95f);
-				SpawnLooseKnife(landmarkCenter + new Vector3(Mathf.Cos(angle) * radius, 0.04f, Mathf.Sin(angle) * radius), rng, ++spawnedCount);
+				float radius = lm.IsSurvivalRoom ? rng.RandfRange(1.0f, 1.75f) : rng.RandfRange(1.15f, 1.85f);
+				SpawnLooseKnife(landmarkCenter, landmarkCenter + new Vector3(Mathf.Cos(angle) * radius, 0.14f, Mathf.Sin(angle) * radius), rng, ++spawnedCount);
 			}
 		}
 	}
 
-	private void SpawnLooseKnife(Vector3 localPos, RandomNumberGenerator rng, int index)
+	private void SpawnLooseKnife(Vector3 anchorLocalPos, Vector3 localPos, RandomNumberGenerator rng, int index)
 	{
 		Node3D knife = KnifeScene.Instantiate<Node3D>();
 		knife.Name = $"WorldKnife_{index}";
 		knife.Position = localPos;
 		knife.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), Mathf.DegToRad(90.0f));
-		_tilesRoot.AddChild(knife);
+		RegisterSpawnedProp(knife, anchorLocalPos, localPos, halfHeight: 0.032f, wallClearanceRadius: 0.15f, snapToFloorAndClearWalls: true);
 	}
 
 	// Scatters occasional food rations and water bottles through corridors, dead-ends, and crawlspaces.
@@ -1161,39 +1228,288 @@ public partial class CatacombGenerator : Node3D
 			float roll = rng.Randf();
 			PackedScene scene;
 			string prefix;
-			float restY;
+			float halfHeight;
+			float wallClearance;
 			if (BandageScene != null && (roll < 0.24f || (FoodConsumableScene == null && WaterConsumableScene == null)))
 			{
 				scene = BandageScene;
 				prefix = "WorldBandage";
-				restY = 0.06f;
+				halfHeight = 0.045f;
+				wallClearance = 0.09f;
 			}
 			else if (WaterConsumableScene != null && (FoodConsumableScene == null || roll < 0.62f))
 			{
 				scene = WaterConsumableScene;
 				prefix = "WorldWater";
-				restY = 0.14f;
+				halfHeight = 0.11f;
+				wallClearance = 0.09f;
 			}
 			else
 			{
 				scene = FoodConsumableScene;
 				prefix = "WorldFood";
-				restY = 0.09f;
+				halfHeight = 0.036f;
+				wallClearance = 0.12f;
 			}
 			if (scene == null)
 				continue;
 
-			float spread = _crawlspaceCells.Contains(cell) ? 0.35f : (CountBits(kvp.Value) >= 3 ? 0.72f : 0.48f);
+			float spread = _crawlspaceCells.Contains(cell) ? 0.28f : (CountBits(kvp.Value) >= 3 ? 0.60f : 0.36f);
 			Vector3 tileCenter = GridToWorld(cell);
 			float ox = rng.RandfRange(-spread, spread);
 			float oz = rng.RandfRange(-spread, spread);
+			Vector3 desiredPos = new Vector3(tileCenter.X + ox, halfHeight + 0.12f, tileCenter.Z + oz);
 
 			Node3D item = scene.Instantiate<Node3D>();
 			item.Name = $"{prefix}_{++spawnedCount}";
-			item.Position = new Vector3(tileCenter.X + ox, restY, tileCenter.Z + oz);
+			item.Position = desiredPos;
 			item.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), 0.0f);
-			_tilesRoot.AddChild(item);
+			RegisterSpawnedProp(item, tileCenter, desiredPos, halfHeight, wallClearance, snapToFloorAndClearWalls: true);
 		}
+	}
+
+	// Freezes newly spawned physics props until Jolt registers static GLB colliders, then snaps them
+	// cleanly onto the floor and clear of corridor walls.
+	private void RegisterSpawnedProp(
+		Node3D item,
+		Vector3 anchorLocalPos,
+		Vector3 desiredLocalPos,
+		float halfHeight,
+		float wallClearanceRadius,
+		bool snapToFloorAndClearWalls)
+	{
+		if (item is RigidBody3D rb)
+		{
+			rb.Freeze = true;
+			rb.LinearVelocity = Vector3.Zero;
+			rb.AngularVelocity = Vector3.Zero;
+		}
+
+		_tilesRoot.AddChild(item);
+		_pendingProps.Add(new PendingPropPlacement(
+			item,
+			anchorLocalPos,
+			desiredLocalPos,
+			halfHeight,
+			wallClearanceRadius,
+			snapToFloorAndClearWalls));
+	}
+
+	private void FinalizeSpawnedProps()
+	{
+		if (_pendingProps.Count == 0)
+			return;
+
+		PhysicsDirectSpaceState3D spaceState = GetWorld3D()?.DirectSpaceState;
+		var excludeRids = new Godot.Collections.Array<Rid>();
+		foreach (var prop in _pendingProps)
+		{
+			if (prop.Item is CollisionObject3D colObj && IsInstanceValid(colObj))
+			{
+				excludeRids.Add(colObj.GetRid());
+			}
+		}
+
+		Node3D player = null;
+		if (PlayerPath != null && !PlayerPath.IsEmpty)
+		{
+			player = GetNodeOrNull<Node3D>(PlayerPath);
+		}
+		player ??= GetParent()?.GetNodeOrNull<Node3D>("Player3d");
+		if (player is CollisionObject3D playerCol && IsInstanceValid(playerCol))
+		{
+			excludeRids.Add(playerCol.GetRid());
+		}
+
+		foreach (var prop in _pendingProps)
+		{
+			if (prop.Item == null || !IsInstanceValid(prop.Item))
+				continue;
+
+			if (spaceState != null)
+			{
+				if (prop.SnapToFloorAndClearWalls)
+				{
+					Vector3 anchorWorld = GlobalPosition + prop.AnchorLocalPos;
+					Vector3 desiredWorld = GlobalPosition + prop.DesiredLocalPos;
+					if (TryFindSafeFloorPosition(
+						spaceState,
+						excludeRids,
+						anchorWorld,
+						desiredWorld,
+						prop.HalfHeight,
+						prop.WallClearanceRadius,
+						out Vector3 safeWorld))
+					{
+						prop.Item.GlobalPosition = safeWorld;
+					}
+				}
+				else
+				{
+					// Shelf/bed items: snap onto the exact top surface below them so they never clip through
+					Vector3 curWorld = prop.Item.GlobalPosition;
+					var downQuery = PhysicsRayQueryParameters3D.Create(
+						curWorld + new Vector3(0.0f, 0.25f, 0.0f),
+						curWorld + new Vector3(0.0f, -0.35f, 0.0f),
+						1u,
+						excludeRids);
+					downQuery.CollideWithAreas = false;
+					downQuery.CollideWithBodies = true;
+					downQuery.HitFromInside = true;
+					var downHit = spaceState.IntersectRay(downQuery);
+					if (downHit.Count > 0)
+					{
+						Vector3 hitPos = (Vector3)downHit["position"];
+						Vector3 hitNormal = (Vector3)downHit["normal"];
+						if (hitNormal.Y >= 0.70f)
+						{
+							prop.Item.GlobalPosition = new Vector3(curWorld.X, hitPos.Y + prop.HalfHeight + 0.02f, curWorld.Z);
+						}
+					}
+				}
+			}
+
+			if (prop.Item is RigidBody3D rb)
+			{
+				PhysicsServer3D.BodySetState(rb.GetRid(), PhysicsServer3D.BodyState.Transform, rb.GlobalTransform);
+				rb.LinearVelocity = Vector3.Zero;
+				rb.AngularVelocity = Vector3.Zero;
+				rb.Freeze = false;
+			}
+		}
+
+		_pendingProps.Clear();
+	}
+
+	// Probes the desired XZ point, then tighter fallback offsets toward the guaranteed-walkable tile anchor,
+	// verifying line-of-sight from the anchor, a flat static floor hit, and radial wall clearance.
+	private static bool TryFindSafeFloorPosition(
+		PhysicsDirectSpaceState3D spaceState,
+		Godot.Collections.Array<Rid> excludeRids,
+		Vector3 anchorWorld,
+		Vector3 desiredWorld,
+		float halfHeight,
+		float wallClearanceRadius,
+		out Vector3 safeWorldPos)
+	{
+		float anchorFloorY = anchorWorld.Y + 0.0625f;
+		var anchorFloorQuery = PhysicsRayQueryParameters3D.Create(
+			new Vector3(anchorWorld.X, anchorWorld.Y + 0.75f, anchorWorld.Z),
+			new Vector3(anchorWorld.X, anchorWorld.Y - 0.50f, anchorWorld.Z),
+			1u,
+			excludeRids);
+		anchorFloorQuery.CollideWithAreas = false;
+		anchorFloorQuery.CollideWithBodies = true;
+		anchorFloorQuery.HitFromInside = true;
+		var anchorHit = spaceState.IntersectRay(anchorFloorQuery);
+		if (anchorHit.Count > 0)
+		{
+			anchorFloorY = ((Vector3)anchorHit["position"]).Y;
+		}
+
+		Vector2 anchorXz = new Vector2(anchorWorld.X, anchorWorld.Z);
+		Vector2 desiredXz = new Vector2(desiredWorld.X, desiredWorld.Z);
+		Vector2 deltaXz = desiredXz - anchorXz;
+
+		Vector2[] candidates =
+		{
+			desiredXz,
+			anchorXz + deltaXz * 0.60f,
+			anchorXz + deltaXz * 0.30f,
+			anchorXz + new Vector2(0.22f, 0.0f),
+			anchorXz + new Vector2(-0.22f, 0.0f),
+			anchorXz + new Vector2(0.0f, 0.22f),
+			anchorXz + new Vector2(0.0f, -0.22f),
+			anchorXz
+		};
+
+		float losProbeY = anchorFloorY + Mathf.Max(0.18f, halfHeight + 0.12f);
+		float wallClearance = wallClearanceRadius + 0.10f;
+
+		for (int i = 0; i < candidates.Length; i++)
+		{
+			Vector2 cand = candidates[i];
+			Vector2 toCand = cand - anchorXz;
+			float dist = toCand.Length();
+
+			// 1. Ensure the candidate is on the walkable side of walls (clear path from tile center)
+			if (dist > 0.03f)
+			{
+				Vector2 dir = toCand / dist;
+				Vector2 extended = cand + dir * (wallClearanceRadius + 0.08f);
+				var losQuery = PhysicsRayQueryParameters3D.Create(
+					new Vector3(anchorXz.X, losProbeY, anchorXz.Y),
+					new Vector3(extended.X, losProbeY, extended.Y),
+					1u,
+					excludeRids);
+				losQuery.CollideWithAreas = false;
+				losQuery.CollideWithBodies = true;
+				losQuery.HitFromInside = true;
+				if (spaceState.IntersectRay(losQuery).Count > 0)
+					continue;
+			}
+
+			// 2. Confirm a solid, flat floor directly underneath the candidate
+			var floorQuery = PhysicsRayQueryParameters3D.Create(
+				new Vector3(cand.X, anchorFloorY + 0.65f, cand.Y),
+				new Vector3(cand.X, anchorFloorY - 0.55f, cand.Y),
+				1u,
+				excludeRids);
+			floorQuery.CollideWithAreas = false;
+			floorQuery.CollideWithBodies = true;
+			floorQuery.HitFromInside = true;
+			var floorHit = spaceState.IntersectRay(floorQuery);
+			if (floorHit.Count == 0)
+				continue;
+
+			Vector3 hitPos = (Vector3)floorHit["position"];
+			Vector3 hitNormal = (Vector3)floorHit["normal"];
+			if (hitNormal.Y < 0.65f || Mathf.Abs(hitPos.Y - anchorFloorY) > 0.35f)
+				continue;
+
+			// 3. Check radial clearance around the item so it never clips into corridor walls or rubble
+			float clearanceY = hitPos.Y + Mathf.Max(0.12f, halfHeight + 0.06f);
+			if (i < candidates.Length - 1 && !HasWallClearance(spaceState, excludeRids, new Vector3(cand.X, clearanceY, cand.Y), wallClearance))
+				continue;
+
+			safeWorldPos = new Vector3(cand.X, hitPos.Y + halfHeight + 0.025f, cand.Y);
+			return true;
+		}
+
+		safeWorldPos = new Vector3(anchorWorld.X, anchorFloorY + halfHeight + 0.025f, anchorWorld.Z);
+		return true;
+	}
+
+	private static bool HasWallClearance(
+		PhysicsDirectSpaceState3D spaceState,
+		Godot.Collections.Array<Rid> excludeRids,
+		Vector3 origin,
+		float radius)
+	{
+		const float diag = 0.70710678f;
+		Vector3[] dirs =
+		{
+			new Vector3(1.0f, 0.0f, 0.0f),
+			new Vector3(-1.0f, 0.0f, 0.0f),
+			new Vector3(0.0f, 0.0f, 1.0f),
+			new Vector3(0.0f, 0.0f, -1.0f),
+			new Vector3(diag, 0.0f, diag),
+			new Vector3(-diag, 0.0f, diag),
+			new Vector3(diag, 0.0f, -diag),
+			new Vector3(-diag, 0.0f, -diag)
+		};
+
+		for (int i = 0; i < dirs.Length; i++)
+		{
+			var query = PhysicsRayQueryParameters3D.Create(origin, origin + dirs[i] * radius, 1u, excludeRids);
+			query.CollideWithAreas = false;
+			query.CollideWithBodies = true;
+			query.HitFromInside = true;
+			if (spaceState.IntersectRay(query).Count > 0)
+				return false;
+		}
+
+		return true;
 	}
 
 	private void PlacePlayerAtSpawn()
