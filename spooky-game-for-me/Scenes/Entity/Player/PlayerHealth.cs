@@ -9,7 +9,7 @@ public partial class PlayerHealth : Node
 	[Signal] public delegate void DamagedEventHandler(float amount, Node3D attacker);
 	[Signal] public delegate void DiedEventHandler();
 
-	[Export] public float MaxHealth = 100.0f;
+	[Export] public float MaxHealth = 150.0f;
 	[Export] public float DamageFlashFadeSpeed = 2.4f;
 	[Export] public float LowHealthTintThreshold = 0.40f;
 

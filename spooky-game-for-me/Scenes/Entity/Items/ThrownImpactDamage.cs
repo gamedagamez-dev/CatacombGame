@@ -8,9 +8,9 @@ public partial class ThrownImpactDamage : Node
 {
 	private const float MinThrownSpeed = 2.4f;
 	private const float MinSwingSpeed = 1.4f;
-	private const float DamageScale = 1.65f;
-	private const float MinDamage = 4.0f;
-	private const float MaxDamage = 55.0f;
+	private const float DamageScale = 2.25f;
+	private const float MinDamage = 6.0f;
+	private const float MaxDamage = 70.0f;
 
 	private RigidBody3D _body;
 	private Node3D _attacker;

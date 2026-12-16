@@ -8,7 +8,7 @@ public partial class Flashlight : RigidBody3D, IAiValuableItem
 {
 	[ExportGroup("Light & Battery")]
 	[Export] public bool StartOn = true;
-	[Export] public float MaxBatterySeconds = 240.0f;
+	[Export] public float MaxBatterySeconds = 480.0f;
 	[Export] public float FullLightEnergy = 2.9f;
 	[Export] public float FullAmbientFillEnergy = 0.008f;
 	[Export] public float LowBatteryThreshold = 0.25f;

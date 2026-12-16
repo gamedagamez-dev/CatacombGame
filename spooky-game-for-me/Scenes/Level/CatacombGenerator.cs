@@ -99,6 +99,7 @@ public partial class CatacombGenerator : Node3D
 	[Export] public float PlayerSpawnHeight = 1.05f;
 	[Export] public bool SpawnStarterFlashlight = true;
 	[Export] public PackedScene FlashlightScene;
+	[Export] public bool SpawnStarterBattery = true;
 	[Export] public bool SpawnStarterTinCans = true;
 	[Export] public PackedScene TinCanScene;
 	[Export] public bool SpawnStarterConsumables = true;
@@ -114,9 +115,9 @@ public partial class CatacombGenerator : Node3D
 	[Export] public PackedScene BatteryScene;
 	[Export] public PackedScene OilCanisterScene;
 	[Export] public PackedScene KnifeScene;
-	[Export(PropertyHint.Range, "0.0,1.0,0.005")] public float DeadendBatteryChance = 0.045f;
+	[Export(PropertyHint.Range, "0.0,1.0,0.005")] public float DeadendBatteryChance = 0.085f;
 	[Export(PropertyHint.Range, "0.0,1.0,0.005")] public float DeadendOilCanisterChance = 0.02f;
-	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float LandmarkBatteryChance = 0.55f;
+	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float LandmarkBatteryChance = 0.70f;
 	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float LandmarkOilCanisterChance = 0.25f;
 	[Export(PropertyHint.Range, "0.0,1.0,0.001")] public float DeadendKnifeChance = 0.004f;
 	[Export(PropertyHint.Range, "0.0,1.0,0.005")] public float LandmarkKnifeChance = 0.015f;
@@ -386,6 +387,10 @@ public partial class CatacombGenerator : Node3D
 		if (SpawnStarterFlashlight && FlashlightScene != null)
 		{
 			SpawnStarterFlashlightItem();
+		}
+		if (SpawnStarterBattery && BatteryScene != null)
+		{
+			SpawnStarterBatteryItem();
 		}
 		if (SpawnStarterTinCans && TinCanScene != null)
 		{
@@ -806,6 +811,15 @@ public partial class CatacombGenerator : Node3D
 		flashlight.Position = GridToWorld(SpawnCell) + new Vector3(0.35f, 0.25f, -0.85f);
 		flashlight.Rotation = new Vector3(0.0f, Mathf.DegToRad(22.0f), 0.0f);
 		_tilesRoot.AddChild(flashlight);
+	}
+
+	private void SpawnStarterBatteryItem()
+	{
+		Node3D battery = BatteryScene.Instantiate<Node3D>();
+		battery.Name = "StarterBattery";
+		battery.Position = GridToWorld(SpawnCell) + new Vector3(0.50f, 0.05f, -0.82f);
+		battery.Rotation = new Vector3(0.0f, Mathf.DegToRad(35.0f), Mathf.DegToRad(90.0f));
+		_tilesRoot.AddChild(battery);
 	}
 
 	private void SpawnStarterTinCanItems()

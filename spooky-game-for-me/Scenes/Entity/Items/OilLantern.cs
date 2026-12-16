@@ -9,7 +9,7 @@ public partial class OilLantern : RigidBody3D, IAiValuableItem
 	[ExportGroup("Light & Fuel")]
 	[Export] public bool StartOn = true;
 	[Export] public bool InfiniteFuel = false;
-	[Export] public float MaxFuelSeconds = 900.0f; // 15 minutes of warm light
+	[Export] public float MaxFuelSeconds = 1800.0f; // 30 minutes of warm light
 	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float InitialFuelFraction = 1.0f;
 	[Export] public float FullLightEnergy = 1.65f;
 	[Export] public float FullLightRange = 10.5f;
