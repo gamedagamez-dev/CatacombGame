@@ -527,3 +527,4 @@ use_offhand={
 
 rendering_device/driver.windows="d3d12"
 global_illumination/gi/use_half_resolution=true
+occlusion_culling/use_occlusion_culling=true

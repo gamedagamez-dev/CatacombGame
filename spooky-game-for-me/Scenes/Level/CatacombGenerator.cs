@@ -80,6 +80,7 @@ public partial class CatacombGenerator : Node3D
 	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float RoomVariantChance = 0.35f;
 	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float BlockedAlcoveChance = 0.25f;
 	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float CrawlspaceChance = 0.18f;
+	[Export] public bool EnableOcclusionCulling = true;
 
 	[ExportGroup("Landmarks")]
 	[Export] public bool SpawnBigLandmarkRoom = true;
@@ -160,6 +161,8 @@ public partial class CatacombGenerator : Node3D
 	private readonly Dictionary<Vector2I, DirMask> _walkableGraph = new();
 	// Low-ceiling crawlspace tiles so standing NPCs route around them when a full-height path exists
 	private readonly HashSet<Vector2I> _crawlspaceCells = new();
+	// Cached ArrayOccluder3D built once per modular PackedScene so every tile instance shares it
+	private readonly Dictionary<PackedScene, ArrayOccluder3D> _pieceOccluderCache = new();
 
 	public override void _Ready()
 	{
@@ -606,6 +609,7 @@ public partial class CatacombGenerator : Node3D
 		// Compensates for the Blockbench export pivot offset shared by both 2x2 landmark GLBs
 		instance.Position = new Vector3(1.5625f, 0.0f, 1.5625f);
 		EnableDoubleSidedShadows(instance);
+		AttachPieceOccluder(piece, instance);
 		pivot.AddChild(instance);
 		_tilesRoot.AddChild(pivot);
 		return pivot;
@@ -726,6 +730,7 @@ public partial class CatacombGenerator : Node3D
 		instance.Position = worldPos;
 		instance.Rotation = new Vector3(0.0f, rotSteps * Mathf.Pi * 0.5f, 0.0f);
 		EnableDoubleSidedShadows(instance);
+		AttachPieceOccluder(scene, instance);
 		_tilesRoot.AddChild(instance);
 
 		if (capDirection != DirMask.None)
@@ -756,6 +761,14 @@ public partial class CatacombGenerator : Node3D
 
 		body.AddChild(meshInstance);
 		body.AddChild(collider);
+		if (EnableOcclusionCulling)
+		{
+			body.AddChild(new OccluderInstance3D
+			{
+				Name = "PlugOccluder",
+				Occluder = new BoxOccluder3D { Size = new Vector3(1.25f, 2.0f, 0.16f) }
+			});
+		}
 
 		float half = TileSize * 0.5f - 0.08f;
 		Vector3 offset = Vector3.Zero;
@@ -1327,6 +1340,99 @@ public partial class CatacombGenerator : Node3D
 		return scored[rng.RandiRange(0, topCount - 1)].Pos;
 	}
 
+	// Picks a sheltered hiding spot (crawlspaces, dead-ends, or dark L-corners) away from threatWorld
+	// and tucks the target point into a closed-wall corner inside that tile.
+	public Vector3 GetHidingSpotAwayFrom(Vector3 fromWorld, Vector3 threatWorld, float minThreatDistance = 4.5f, float maxSearchDistance = 22.0f)
+	{
+		if (_walkableGraph.Count == 0)
+			return fromWorld;
+
+		Vector3 awayDir = fromWorld - threatWorld;
+		awayDir.Y = 0.0f;
+		if (awayDir.LengthSquared() > 0.001f)
+			awayDir = awayDir.Normalized();
+
+		var scored = new List<(Vector3 Pos, float Score)>();
+		foreach (var kvp in _walkableGraph)
+		{
+			Vector2I cell = kvp.Key;
+			DirMask mask = kvp.Value;
+			Vector3 cellCenter = GlobalPosition + GridToWorld(cell);
+
+			float distThreat = cellCenter.DistanceTo(threatWorld);
+			float distSelf = cellCenter.DistanceTo(fromWorld);
+			if (distThreat < 2.5f || distSelf > maxSearchDistance)
+				continue;
+
+			bool isCrawlspace = _crawlspaceCells.Contains(cell);
+			int openings = CountBits(mask);
+			bool isDeadEnd = openings == 1;
+			bool isStraight = mask == (DirMask.North | DirMask.South) || mask == (DirMask.East | DirMask.West);
+			bool isCorner = openings == 2 && !isStraight;
+
+			float shelterBonus = 0.0f;
+			if (isCrawlspace)
+				shelterBonus += 14.0f;
+			if (isDeadEnd)
+				shelterBonus += 11.0f;
+			else if (isCorner)
+				shelterBonus += 6.5f;
+			else if (openings == 2)
+				shelterBonus += 1.5f;
+			else if (openings >= 3)
+				shelterBonus -= 2.0f;
+
+			Vector3 toCell = cellCenter - fromWorld;
+			toCell.Y = 0.0f;
+			float dirBonus = (awayDir.LengthSquared() > 0.001f && toCell.LengthSquared() > 0.001f)
+				? toCell.Normalized().Dot(awayDir) * 3.5f
+				: 0.0f;
+
+			float distanceScore = Mathf.Min(distThreat, 18.0f) * 0.9f
+				+ (distThreat >= minThreatDistance ? 4.5f : -5.0f)
+				- distSelf * 0.45f;
+
+			Vector3 tuckedPos = ComputeDarkCornerOffset(cellCenter, mask, threatWorld, isCrawlspace);
+			scored.Add((tuckedPos, shelterBonus + distanceScore + dirBonus));
+		}
+
+		if (scored.Count == 0)
+			return GetFleePointAwayFrom(fromWorld, threatWorld, minThreatDistance, includeCrawlspaces: true);
+
+		scored.Sort((a, b) => b.Score.CompareTo(a.Score));
+		int topCount = Mathf.Min(3, scored.Count);
+		var rng = new RandomNumberGenerator();
+		rng.Randomize();
+		return scored[rng.RandiRange(0, topCount - 1)].Pos;
+	}
+
+	private Vector3 ComputeDarkCornerOffset(Vector3 cellCenter, DirMask openMask, Vector3 threatWorld, bool isCrawlspace)
+	{
+		bool northClosed = (openMask & DirMask.North) == 0;
+		bool southClosed = (openMask & DirMask.South) == 0;
+		bool eastClosed = (openMask & DirMask.East) == 0;
+		bool westClosed = (openMask & DirMask.West) == 0;
+
+		float ox = 0.0f;
+		if (westClosed && !eastClosed)
+			ox = -1.0f;
+		else if (eastClosed && !westClosed)
+			ox = 1.0f;
+		else if (westClosed && eastClosed)
+			ox = threatWorld.X > cellCenter.X ? -1.0f : 1.0f;
+
+		float oz = 0.0f;
+		if (northClosed && !southClosed)
+			oz = -1.0f;
+		else if (southClosed && !northClosed)
+			oz = 1.0f;
+		else if (northClosed && southClosed)
+			oz = threatWorld.Z > cellCenter.Z ? -1.0f : 1.0f;
+
+		float tuckDist = isCrawlspace ? TileSize * 0.14f : TileSize * 0.27f;
+		return cellCenter + new Vector3(ox * tuckDist, 0.0f, oz * tuckDist);
+	}
+
 	public Vector3 GetLandmarkCenterWorld()
 	{
 		return GetLandmarkCenterWorld(LandmarkOrigin);
@@ -1642,6 +1748,105 @@ public partial class CatacombGenerator : Node3D
 		for (int i = 0; i < childCount; i++)
 		{
 			EnableDoubleSidedShadows(root.GetChild(i));
+		}
+	}
+
+	// Builds (once per PackedScene) and attaches a shared ArrayOccluder3D from the modular piece's opaque meshes
+	// so walls, ceilings, and corners cull unseen catacomb geometry behind them.
+	private void AttachPieceOccluder(PackedScene piece, Node3D instance)
+	{
+		if (!EnableOcclusionCulling || piece == null || instance == null)
+			return;
+
+		if (!_pieceOccluderCache.TryGetValue(piece, out ArrayOccluder3D occluder))
+		{
+			occluder = BuildOccluderFromPiece(instance);
+			_pieceOccluderCache[piece] = occluder;
+		}
+
+		if (occluder == null)
+			return;
+
+		instance.AddChild(new OccluderInstance3D
+		{
+			Name = "PieceOccluder",
+			Occluder = occluder
+		});
+	}
+
+	private static ArrayOccluder3D BuildOccluderFromPiece(Node3D pieceRoot)
+	{
+		var vertices = new List<Vector3>();
+		var indices = new List<int>();
+		CollectOccluderGeometry(pieceRoot, Transform3D.Identity, isRoot: true, vertices, indices);
+
+		if (vertices.Count == 0 || indices.Count < 3)
+			return null;
+
+		var occluder = new ArrayOccluder3D();
+		occluder.SetArrays(vertices.ToArray(), indices.ToArray());
+		return occluder;
+	}
+
+	private static void CollectOccluderGeometry(Node node, Transform3D parentToRoot, bool isRoot, List<Vector3> outVertices, List<int> outIndices)
+	{
+		Transform3D localToRoot = isRoot
+			? Transform3D.Identity
+			: (node is Node3D n3d ? parentToRoot * n3d.Transform : parentToRoot);
+
+		if (node is MeshInstance3D meshInstance && meshInstance.Mesh != null)
+		{
+			Mesh mesh = meshInstance.Mesh;
+			int surfaceCount = mesh.GetSurfaceCount();
+			for (int s = 0; s < surfaceCount; s++)
+			{
+				if (mesh.SurfaceGetPrimitiveType(s) != Mesh.PrimitiveType.Triangles)
+					continue;
+
+				Material mat = meshInstance.GetActiveMaterial(s);
+				if (mat is BaseMaterial3D baseMat && baseMat.Transparency != BaseMaterial3D.TransparencyEnum.Disabled)
+					continue;
+
+				Godot.Collections.Array arrays = mesh.SurfaceGetArrays(s);
+				if (arrays == null || arrays.Count <= (int)Mesh.ArrayType.Vertex)
+					continue;
+
+				Vector3[] surfVerts = arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+				if (surfVerts == null || surfVerts.Length == 0)
+					continue;
+
+				int baseVertex = outVertices.Count;
+				for (int v = 0; v < surfVerts.Length; v++)
+				{
+					outVertices.Add(localToRoot * surfVerts[v]);
+				}
+
+				int[] surfIndices = arrays.Count > (int)Mesh.ArrayType.Index
+					? arrays[(int)Mesh.ArrayType.Index].AsInt32Array()
+					: null;
+
+				if (surfIndices != null && surfIndices.Length >= 3)
+				{
+					for (int i = 0; i < surfIndices.Length; i++)
+					{
+						outIndices.Add(baseVertex + surfIndices[i]);
+					}
+				}
+				else
+				{
+					int triVertCount = (surfVerts.Length / 3) * 3;
+					for (int i = 0; i < triVertCount; i++)
+					{
+						outIndices.Add(baseVertex + i);
+					}
+				}
+			}
+		}
+
+		int childCount = node.GetChildCount();
+		for (int i = 0; i < childCount; i++)
+		{
+			CollectOccluderGeometry(node.GetChild(i), localToRoot, isRoot: false, outVertices, outIndices);
 		}
 	}
 

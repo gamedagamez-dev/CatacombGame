@@ -1378,8 +1378,10 @@ public partial class Player3d : RigidBody3D
 		if (_chestItem is OilLantern)
 		{
 			Vector3 idealHoldWorld = IsSatchelOpen
-				? _camera.ToGlobal(new Vector3(-0.28f, 0.02f, -0.40f))
-				: _camera.ToGlobal(new Vector3(-0.26f, -0.18f, -0.52f));
+				? _camera.ToGlobal(new Vector3(-0.28f, 0.15f, -0.40f))
+				: (IsNotebookOpen
+					? _camera.ToGlobal(new Vector3(-0.26f, 0.07f, -0.26f))
+					: _camera.ToGlobal(new Vector3(-0.26f, -0.18f, -0.52f)));
 			Vector3 safeTarget = GetSafeHoldPosition(camPos, idealHoldWorld, 0.16f);
 			float distToTarget = _chestItem.GlobalPosition.DistanceTo(safeTarget);
 			bool blockedByWall = IsLineBlocked(camPos, _chestItem.GlobalPosition);
@@ -1758,8 +1760,10 @@ public partial class Player3d : RigidBody3D
 	{
 		Vector3 camPos = _camera.GlobalPosition;
 		Vector3 idealHoldWorld = IsSatchelOpen
-			? _camera.ToGlobal(new Vector3(0.32f, 0.02f, -0.44f))
-			: _grabTarget.GlobalPosition;
+			? _camera.ToGlobal(new Vector3(0.32f, 0.15f, -0.44f))
+			: (IsNotebookOpen
+				? _camera.ToGlobal(new Vector3(0.26f, 0.07f, -0.26f))
+				: _grabTarget.GlobalPosition);
 		Vector3 safeTarget = GetSafeHoldPosition(camPos, idealHoldWorld, 0.16f);
 		float distToTarget = _heldBody.GlobalPosition.DistanceTo(safeTarget);
 		bool blockedByWall = IsLineBlocked(camPos, _heldBody.GlobalPosition);

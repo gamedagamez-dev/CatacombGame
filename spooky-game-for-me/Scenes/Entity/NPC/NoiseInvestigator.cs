@@ -18,6 +18,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 		InvestigatingLook,
 		Chasing,
 		Fleeing,
+		Hiding,
 		Returning
 	}
 
@@ -150,9 +151,12 @@ public partial class NoiseInvestigator : CharacterBody3D
 	[Export] public float MeleeAttackRange = 1.65f;
 	[Export] public float MeleeAttackCooldown = 1.15f;
 	[Export] public float FleeSpeed = 5.8f;
+	[Export(PropertyHint.Range, "0.0,1.0,0.02")] public float FearHideThreshold = 0.40f;
 	[Export(PropertyHint.Range, "0.0,1.0,0.02")] public float FearFleeThreshold = 0.55f;
 	[Export(PropertyHint.Range, "0.0,1.0,0.02")] public float FearAvoidInvestigateThreshold = 0.72f;
 	[Export] public float FearCalmDuration = 6.5f;
+	[Export] public float HideCalmDuration = 10.5f;
+	[Export] public float HidePanicDistance = 3.2f;
 	[Export] public float NpcThreatDetectRange = 9.0f;
 	[Export] public float FearTraumaDecayRate = 0.045f;
 	[Export] public float DesperationDetectRange = 3.2f;
@@ -171,6 +175,8 @@ public partial class NoiseInvestigator : CharacterBody3D
 	public float HealthNormalized => MaxHealth > 0.0f ? Mathf.Clamp(CurrentHealth / MaxHealth, 0.0f, 1.0f) : 0.0f;
 	public bool IsDead { get; protected set; }
 	public float Fear { get; protected set; }
+	public bool IsSqueamishOrAfraid => EnemyType == NpcArchetype.Timid || Fear >= FearHideThreshold;
+	public bool IsHiding => CurrentState == NpcState.Hiding;
 	public bool ShouldFleeFromThreats => Fear >= FearFleeThreshold;
 	public bool ShouldAvoidInvestigating => Fear >= FearAvoidInvestigateThreshold;
 	public bool IsDesperate => _desperationTimer > 0.0f;
@@ -242,6 +248,12 @@ public partial class NoiseInvestigator : CharacterBody3D
 	private Vector3 _lastThreatPos;
 	private float _desperationTimer;
 	private float _corneredAccum;
+	private Vector3 _hideSpot;
+	private bool _hideArrived;
+	private float _hideCalmTimer;
+	private Node3D _hideThreat;
+	private Vector3 _lastHideThreatPos;
+	private float _hideRelocateCooldown;
 
 	public void Initialize(CatacombGenerator generator, Vector3 homePosition)
 	{
@@ -328,8 +340,12 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	private void OnSoundEmitted(AcousticEvent soundEvent)
 	{
-		// Don't react to our own footsteps, active chases/fleeing, fear avoidance, or post-LOS directional search
-		if (IsDead || soundEvent.Source == this || AcousticSystem.Instance == null || CurrentState == NpcState.Chasing || CurrentState == NpcState.Fleeing || ShouldAvoidInvestigating || IsInPostLosPriorityWindow())
+		// Don't react to our own footsteps, active chases/fleeing, or post-LOS directional search
+		if (IsDead || soundEvent.Source == this || AcousticSystem.Instance == null || CurrentState == NpcState.Chasing || CurrentState == NpcState.Fleeing || IsInPostLosPriorityWindow())
+			return;
+
+		bool squeamishOrAfraid = IsSqueamishOrAfraid;
+		if (!squeamishOrAfraid && ShouldAvoidInvestigating)
 			return;
 
 		// Evaluate from ear height using the same wall-thickness and corridor-bounce rules
@@ -341,6 +357,23 @@ public partial class NoiseInvestigator : CharacterBody3D
 		if (perception.PerceivedLoudness < effectiveThreshold)
 			return;
 
+		AddAlertness(AlertnessGainOnSound * Mathf.Clamp(perception.PerceivedLoudness * 1.5f, 0.5f, 1.5f));
+
+		// Squeamish or afraid NPCs turn off their light and duck into a dark corner/crawlspace on hearing sounds
+		if (squeamishOrAfraid)
+		{
+			Node3D soundSource = soundEvent.Source as Node3D;
+			if (DebugPrintSenses)
+			{
+				GD.Print($"[{Name}] Heard {soundEvent.SoundType} while fearful (fear={Fear:F2}); hiding.");
+			}
+			bool forceRelocate = CurrentState == NpcState.Hiding && _hideArrived
+				&& _hideRelocateCooldown <= 0.0f
+				&& soundEvent.Position.DistanceTo(GlobalPosition) <= HidePanicDistance;
+			StartHidingFrom(soundEvent.Position, soundSource, forceNewSpot: forceRelocate);
+			return;
+		}
+
 		// If we're already heading to a sound, only switch targets if the cooldown is up or this one is louder
 		bool alreadyChasing = CurrentState == NpcState.InvestigatingMove;
 		if (alreadyChasing && _retargetTimer > 0.0f && perception.PerceivedLoudness <= _currentTargetLoudness * 1.1f)
@@ -348,7 +381,6 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 		float effectiveUrgentThreshold = UrgentLoudnessThreshold / Mathf.Clamp(Mathf.Pow(senseMult, 0.35f), 0.70f, 1.40f);
 		float effectiveRetargetCooldown = RetargetCooldown / Mathf.Clamp(senseMult, 0.55f, 1.85f);
-		AddAlertness(AlertnessGainOnSound * Mathf.Clamp(perception.PerceivedLoudness * 1.5f, 0.5f, 1.5f));
 
 		if (DebugPrintSenses)
 		{
@@ -427,6 +459,10 @@ public partial class NoiseInvestigator : CharacterBody3D
 				UpdateFleeMovement(dt, ref vel);
 				break;
 
+			case NpcState.Hiding:
+				UpdateHidingMovement(dt, ref vel);
+				break;
+
 			case NpcState.InvestigatingMove:
 				FollowPath(dt, ref vel, onArrived: BeginLocalAreaSearch);
 				CenterHead(dt);
@@ -492,6 +528,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	protected virtual void OnSearchComplete()
 	{
+		SetCarriedLightEnabled(true);
 		_activeMoveSpeed = WalkSpeed;
 		SetPathTo(_homePosition);
 		CurrentState = NpcState.Returning;
@@ -524,6 +561,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 		}
 
 		// 1. Stealth-weighted vision check: darkness, body exposure, stance, movement, awareness, and alertness
+		bool squeamishOrAfraid = IsSqueamishOrAfraid;
 		float senseMult = CombinedSenseMultiplier;
 		float visibilityScore = EvaluatePlayerVisibility(out float exposure, out float illumination);
 		if (visibilityScore > 0.0f && _player != null)
@@ -543,9 +581,13 @@ public partial class NoiseInvestigator : CharacterBody3D
 				_alertness = MaxAlertness;
 				_alertnessHoldTimer = AlertnessHoldDuration;
 
-				if (ShouldFleeFromThreats)
+				if (squeamishOrAfraid || ShouldFleeFromThreats)
 				{
-					StartFleeingFrom(_player);
+					float distToPlayer = GlobalPosition.DistanceTo(_player.GlobalPosition);
+					if (squeamishOrAfraid && distToPlayer > HidePanicDistance * 1.35f)
+						StartHidingFrom(_player.GlobalPosition, _player);
+					else
+						StartFleeingFrom(_player);
 					return;
 				}
 
@@ -564,9 +606,17 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 			HasLineOfSightToPlayer = false;
 
-			// Partial glimpse in the dark: flee if fearful, otherwise investigate cautiously if fear allows
+			// Partial glimpse in the dark: hide/flee if squeamish or fearful, otherwise investigate cautiously
 			if (_detectionLevel >= SuspicionInvestigateThreshold && CurrentState != NpcState.Chasing && CurrentState != NpcState.Fleeing && _retargetTimer <= 0.0f && !IsInPostLosPriorityWindow())
 			{
+				if (squeamishOrAfraid)
+				{
+					if (GlobalPosition.DistanceTo(_player.GlobalPosition) <= HidePanicDistance)
+						StartFleeingFrom(_player);
+					else
+						StartHidingFrom(_lastKnownPlayerPos, _player);
+					return;
+				}
 				if (ShouldFleeFromThreats)
 				{
 					StartFleeingFrom(_player);
@@ -591,13 +641,17 @@ public partial class NoiseInvestigator : CharacterBody3D
 			_detectionLevel = Mathf.Max(0.0f, _detectionLevel - effectiveDecay * SenseCheckInterval);
 		}
 
-		// Check for other visible NPCs when fearful so terrified enemies also flee from other NPCs
-		if (ShouldFleeFromThreats)
+		// Check for other visible NPCs when squeamish or fearful so they hide or flee from other enemies
+		if (squeamishOrAfraid || ShouldFleeFromThreats)
 		{
 			NoiseInvestigator nearbyNpc = FindNearestVisibleNpcThreat();
 			if (nearbyNpc != null)
 			{
-				StartFleeingFrom(nearbyNpc);
+				float npcDist = GlobalPosition.DistanceTo(nearbyNpc.GlobalPosition);
+				if (squeamishOrAfraid && npcDist > HidePanicDistance)
+					StartHidingFrom(nearbyNpc.GlobalPosition, nearbyNpc);
+				else
+					StartFleeingFrom(nearbyNpc);
 				return;
 			}
 		}
@@ -630,8 +684,8 @@ public partial class NoiseInvestigator : CharacterBody3D
 			return;
 		}
 
-		// 2. If we aren't chasing, fleeing, avoiding investigations, or locked onto a post-LOS pursuit, scan for external lights
-		if (CurrentState != NpcState.Chasing && CurrentState != NpcState.Fleeing && !ShouldAvoidInvestigating && !IsInPostLosPriorityWindow())
+		// 2. Scan for external lights (squeamish/afraid NPCs still notice lights so they can turn off theirs and hide)
+		if (CurrentState != NpcState.Chasing && CurrentState != NpcState.Fleeing && (!ShouldAvoidInvestigating || squeamishOrAfraid) && !IsInPostLosPriorityWindow())
 		{
 			CheckExternalLights();
 		}
@@ -895,7 +949,8 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	private void CheckExternalLights()
 	{
-		if (_externalLights.Count == 0 || ShouldAvoidInvestigating)
+		bool squeamishOrAfraid = IsSqueamishOrAfraid;
+		if (_externalLights.Count == 0 || (ShouldAvoidInvestigating && !squeamishOrAfraid))
 			return;
 
 		Vector3 eyePos = GetEyePosition();
@@ -903,8 +958,10 @@ public partial class NoiseInvestigator : CharacterBody3D
 		Vector3 bodyCenter = GlobalPosition + Vector3.Up * 1.0f;
 
 		bool foundLight = false;
+		bool directBeamOnSelf = false;
 		ulong bestLightId = 0;
 		Vector3 bestInvestigatePos = Vector3.Zero;
+		Node3D bestLightOwner = null;
 		float bestScore = 0.0f;
 
 		for (int i = _externalLights.Count - 1; i >= 0; i--)
@@ -943,12 +1000,12 @@ public partial class NoiseInvestigator : CharacterBody3D
 			}
 
 			// Lose interest in a stationary light that has already been checked or held attention too long
-			if (_elapsedTime < mem.IgnoredUntil)
+			if (!squeamishOrAfraid && _elapsedTime < mem.IgnoredUntil)
 				continue;
 
 			float senseMult = CombinedSenseMultiplier;
 			float effectiveInterestDuration = LightInterestDuration * Mathf.Clamp(senseMult, 0.65f, 1.35f);
-			if (mem.AttentionStartTime >= 0.0f && (_elapsedTime - mem.AttentionStartTime) >= effectiveInterestDuration)
+			if (!squeamishOrAfraid && mem.AttentionStartTime >= 0.0f && (_elapsedTime - mem.AttentionStartTime) >= effectiveInterestDuration)
 			{
 				MarkLightIgnored(lightId);
 				continue;
@@ -971,6 +1028,8 @@ public partial class NoiseInvestigator : CharacterBody3D
 						bestScore = score;
 						bestInvestigatePos = lightPos;
 						bestLightId = lightId;
+						bestLightOwner = lightOwnerBody;
+						directBeamOnSelf = true;
 						foundLight = true;
 					}
 					continue;
@@ -988,6 +1047,8 @@ public partial class NoiseInvestigator : CharacterBody3D
 					bestScore = score;
 					bestInvestigatePos = lightPos;
 					bestLightId = lightId;
+					bestLightOwner = lightOwnerBody;
+					directBeamOnSelf = false;
 					foundLight = true;
 				}
 				continue;
@@ -1007,6 +1068,8 @@ public partial class NoiseInvestigator : CharacterBody3D
 						// Walk toward the lit patch so the NPC rounds the corner to see what's shining the light
 						bestInvestigatePos = beamSplashPos;
 						bestLightId = lightId;
+						bestLightOwner = lightOwnerBody;
+						directBeamOnSelf = false;
 						foundLight = true;
 					}
 				}
@@ -1015,6 +1078,33 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 		if (!foundLight)
 			return;
+
+		if (squeamishOrAfraid)
+		{
+			AddAlertness(AlertnessGainOnLight);
+			if (DebugPrintSenses)
+			{
+				GD.Print($"[{Name}] Spotted external light while fearful (direct={directBeamOnSelf}, fear={Fear:F2}); hiding.");
+			}
+
+			if (CurrentState == NpcState.Hiding)
+			{
+				_hideCalmTimer = Mathf.Max(_hideCalmTimer, HideCalmDuration);
+				_lastHideThreatPos = bestInvestigatePos;
+				if (directBeamOnSelf)
+				{
+					float lightDist = bestInvestigatePos.DistanceTo(GlobalPosition);
+					if (lightDist <= HidePanicDistance * 1.45f && _player != null && IsInstanceValid(_player))
+						StartFleeingFrom(_player);
+					else if (_hideRelocateCooldown <= 0.0f)
+						StartHidingFrom(bestInvestigatePos, bestLightOwner, forceNewSpot: true);
+				}
+				return;
+			}
+
+			StartHidingFrom(bestInvestigatePos, bestLightOwner);
+			return;
+		}
 
 		// Don't keep restarting investigation on the same stationary light while already checking it or sweeping nearby
 		bool busyWithSameLight = _investigatingLightId == bestLightId
@@ -1348,6 +1438,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 				_searchPoints.Clear();
 				CurrentState = NpcState.Chasing;
 				_activeMoveSpeed = ChaseSpeed;
+				SetCarriedLightEnabled(true);
 				OnDisturbanceStarted();
 			}
 			else if (attacker is NoiseInvestigator npcAttacker && !npcAttacker.IsDead && GlobalPosition.DistanceTo(npcAttacker.GlobalPosition) <= MeleeAttackRange + 0.35f)
@@ -1634,6 +1725,15 @@ public partial class NoiseInvestigator : CharacterBody3D
 		else
 		{
 			_fleeCalmTimer -= dt;
+			if (IsSqueamishOrAfraid && _fleeCalmTimer <= FearCalmDuration * 0.55f)
+			{
+				Node3D lastThreat = _fleeThreat;
+				_fleeThreat = null;
+				_desperationTimer = 0.0f;
+				_corneredAccum = 0.0f;
+				StartHidingFrom(_lastThreatPos, lastThreat, forceNewSpot: true);
+				return;
+			}
 			if (_fleeCalmTimer <= 0.0f || !ShouldFleeFromThreats)
 			{
 				_fleeThreat = null;
@@ -1706,8 +1806,109 @@ public partial class NoiseInvestigator : CharacterBody3D
 		{
 			if (threatStillClose)
 				PickFleeDestination();
+			else if (IsSqueamishOrAfraid)
+				StartHidingFrom(_lastThreatPos, _fleeThreat, forceNewSpot: true);
 		});
 		CenterHead(dt);
+	}
+
+	protected void StartHidingFrom(Vector3 threatPos, Node3D threat = null, bool forceNewSpot = false)
+	{
+		if (CurrentState == NpcState.Hiding && !forceNewSpot)
+		{
+			_lastHideThreatPos = threatPos;
+			if (threat != null && IsInstanceValid(threat))
+				_hideThreat = threat;
+			_hideCalmTimer = Mathf.Max(_hideCalmTimer, HideCalmDuration);
+			SetCarriedLightEnabled(false);
+			return;
+		}
+
+		_hideThreat = (threat != null && IsInstanceValid(threat)) ? threat : null;
+		_lastHideThreatPos = threatPos;
+		_hideCalmTimer = HideCalmDuration;
+		_hideArrived = false;
+		_hideRelocateCooldown = 2.0f;
+		_searchPoints.Clear();
+		_investigatingLightId = 0;
+		_isPostLosSearch = false;
+		_postLosPriorityTimer = 0.0f;
+
+		if (_generator != null)
+		{
+			_hideSpot = _generator.GetHidingSpotAwayFrom(GlobalPosition, threatPos);
+		}
+		else
+		{
+			Vector3 away = GlobalPosition - threatPos;
+			away.Y = 0.0f;
+			away = away.LengthSquared() > 0.01f ? away.Normalized() : -GlobalTransform.Basis.Z;
+			_hideSpot = GlobalPosition + away * 6.0f;
+		}
+
+		CurrentState = NpcState.Hiding;
+		float distToThreat = GlobalPosition.DistanceTo(threatPos);
+		_activeMoveSpeed = distToThreat < HidePanicDistance * 2.0f ? FleeSpeed : AlertSpeed;
+		SetCarriedLightEnabled(false);
+		SetPathTo(_hideSpot);
+		OnDisturbanceStarted();
+		SetCarriedLightEnabled(false);
+	}
+
+	private void UpdateHidingMovement(float dt, ref Vector3 vel)
+	{
+		SetCarriedLightEnabled(false);
+		if (_hideRelocateCooldown > 0.0f)
+			_hideRelocateCooldown = Mathf.Max(0.0f, _hideRelocateCooldown - dt);
+
+		bool threatValid = _hideThreat != null && IsInstanceValid(_hideThreat)
+			&& !(_hideThreat is Player3d hp && hp.Health != null && hp.Health.IsDead)
+			&& !(_hideThreat is NoiseInvestigator hn && hn.IsDead);
+
+		if (!_hideArrived)
+		{
+			FollowPath(dt, ref vel, onArrived: () =>
+			{
+				_hideArrived = true;
+				_hideCalmTimer = HideCalmDuration;
+			});
+			CenterHead(dt);
+			return;
+		}
+
+		// Tucked into the dark corner or crawlspace: stay still, face outward toward the threat direction, and listen
+		vel.X = Mathf.Lerp(vel.X, 0.0f, 10.0f * dt);
+		vel.Z = Mathf.Lerp(vel.Z, 0.0f, 10.0f * dt);
+
+		Vector3 toThreat = _lastHideThreatPos - GlobalPosition;
+		toThreat.Y = 0.0f;
+		if (toThreat.LengthSquared() > 0.04f)
+		{
+			Vector3 faceDir = toThreat.Normalized();
+			float targetYaw = Mathf.Atan2(-faceDir.X, -faceDir.Z);
+			Rotation = new Vector3(0.0f, Mathf.LerpAngle(Rotation.Y, targetYaw, TurnSpeed * 0.65f * dt), 0.0f);
+		}
+		SweepHead(dt, speed: 0.55f, maxAngleDeg: 22.0f);
+
+		// If the threat gets dangerously close with line-of-sight while hiding, bolt!
+		if (threatValid)
+		{
+			float dist = GlobalPosition.DistanceTo(_hideThreat.GlobalPosition);
+			if (dist <= HidePanicDistance && HasClearSightRay(GetEyePosition(), _hideThreat.GlobalPosition + Vector3.Up * 0.6f, _hideThreat))
+			{
+				StartFleeingFrom(_hideThreat);
+				return;
+			}
+		}
+
+		_hideCalmTimer -= dt;
+		if (_hideCalmTimer <= 0.0f)
+		{
+			_hideThreat = null;
+			_hideArrived = false;
+			SetCarriedLightEnabled(true);
+			OnSearchComplete();
+		}
 	}
 
 	private void UpdateDesperateFightBack(float dt, ref Vector3 vel, float distToThreat)
@@ -1865,8 +2066,8 @@ public partial class NoiseInvestigator : CharacterBody3D
 			return;
 		}
 
-		// Keep alertness from decaying while actively investigating or sweeping corridors
-		if (CurrentState == NpcState.InvestigatingMove || CurrentState == NpcState.SearchingMove || CurrentState == NpcState.InvestigatingLook)
+		// Keep alertness from decaying while actively investigating, sweeping corridors, or hiding
+		if (CurrentState == NpcState.InvestigatingMove || CurrentState == NpcState.SearchingMove || CurrentState == NpcState.InvestigatingLook || CurrentState == NpcState.Hiding)
 		{
 			_alertnessHoldTimer = Mathf.Max(_alertnessHoldTimer, 2.5f);
 			return;
@@ -2020,6 +2221,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 	{
 		return CurrentState == NpcState.Chasing
 			|| CurrentState == NpcState.Fleeing
+			|| CurrentState == NpcState.Hiding
 			|| CurrentState == NpcState.InvestigatingMove
 			|| CurrentState == NpcState.SearchingMove
 			|| CurrentState == NpcState.InvestigatingLook;
@@ -2174,6 +2376,13 @@ public partial class NoiseInvestigator : CharacterBody3D
 				desired = NpcStance.Crouching;
 			}
 		}
+		// Hiding stance: curl low into dark corners (crouch, or prone inside crawlspaces / high fear)
+		else if (CurrentState == NpcState.Hiding && _hideArrived)
+		{
+			if (inOrEnteringCrawlspace || Fear >= FearFleeThreshold)
+				return NpcStance.Prone;
+			desired = NpcStance.Crouching;
+		}
 		// Tactical search stance: crouch when pausing to scan near a low tunnel or crawlspace
 		else if ((CurrentState == NpcState.InvestigatingLook || CurrentState == NpcState.SearchingMove) && inOrEnteringCrawlspace && desired == NpcStance.Standing)
 		{
@@ -2295,6 +2504,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 			|| CurrentState == NpcState.InvestigatingMove
 			|| CurrentState == NpcState.SearchingMove
 			|| (CurrentState == NpcState.Fleeing && !IsDesperate)
+			|| (CurrentState == NpcState.Hiding && !_hideArrived)
 			|| CurrentState == NpcState.Returning
 			|| (CurrentState == NpcState.Chasing && GlobalPosition.DistanceTo(_lastKnownPlayerPos) > StopDistanceFromPlayer + 0.35f);
 
@@ -2331,6 +2541,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 				NpcState.Returning => _homePosition,
 				NpcState.Chasing => _lastKnownPlayerPos,
 				NpcState.Fleeing => _activePathGoal,
+				NpcState.Hiding => _hideSpot,
 				NpcState.SearchingMove => _activePathGoal,
 				_ => _currentInvestigatePos
 			};
@@ -2356,6 +2567,11 @@ public partial class NoiseInvestigator : CharacterBody3D
 		else if (CurrentState == NpcState.Fleeing)
 		{
 			PickFleeDestination();
+		}
+		else if (CurrentState == NpcState.Hiding)
+		{
+			_hideArrived = true;
+			_hideCalmTimer = HideCalmDuration;
 		}
 		else if (CurrentState == NpcState.Returning)
 		{
@@ -2408,6 +2624,12 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 		_carriedLantern = lantern;
 		_lanternLight = lantern.LanternLight;
+	}
+
+	protected virtual void SetCarriedLightEnabled(bool enabled)
+	{
+		if (_carriedLantern != null && IsInstanceValid(_carriedLantern))
+			_carriedLantern.SetLightEnabled(enabled);
 	}
 
 	protected Vector3 GetLanternAnchorWorldPos()
@@ -2516,18 +2738,19 @@ public partial class NoiseInvestigator : CharacterBody3D
 		_stepDistanceAccum = 0.0f;
 		bool urgent = _activeMoveSpeed >= AlertSpeed - 0.1f;
 
-		float loudness = CurrentStance switch
+		float hideScale = CurrentState == NpcState.Hiding ? 0.72f : 1.0f;
+		float loudness = (CurrentStance switch
 		{
 			NpcStance.Prone => 0.24f,
 			NpcStance.Crouching => urgent ? 0.45f : 0.32f,
 			_ => urgent ? 0.85f : 0.55f
-		};
-		float range = CurrentStance switch
+		}) * hideScale;
+		float range = (CurrentStance switch
 		{
 			NpcStance.Prone => 8.5f,
 			NpcStance.Crouching => urgent ? 13.0f : 10.5f,
 			_ => urgent ? 20.0f : 15.0f
-		};
+		}) * hideScale;
 		float dbOffset = CurrentStance switch
 		{
 			NpcStance.Prone => -8.5f,

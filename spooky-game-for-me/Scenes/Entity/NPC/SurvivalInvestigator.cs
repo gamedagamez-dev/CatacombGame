@@ -127,12 +127,20 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 
 	protected override void OnDisturbanceStarted()
 	{
-		// Immediately wake up from rest or break off an item detour when investigating or chasing
+		// Immediately wake up from rest or break off an item detour when investigating, chasing, or hiding
 		_targetPickupItem = null;
 		if (CurrentRoutine == SurvivalRoutine.Resting)
 		{
 			CurrentRoutine = SurvivalRoutine.AtHome;
 		}
+
+		if (CurrentState == NpcState.Hiding)
+		{
+			SetCarriedLightEnabled(false);
+			SetActivity(NpcActivity.Idle);
+			return;
+		}
+
 		SetCarriedLightEnabled(true);
 		SetActivity(CurrentState == NpcState.Chasing ? NpcActivity.Hunting : NpcActivity.Patrolling);
 	}
@@ -265,7 +273,7 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 		if (_needsActionTimer <= 0.0f)
 		{
 			_needsActionTimer = 1.25f;
-			if (CurrentState != NpcState.Chasing && CurrentState != NpcState.Fleeing)
+			if (CurrentState != NpcState.Chasing && CurrentState != NpcState.Fleeing && CurrentState != NpcState.Hiding)
 			{
 				TrySatisfyNeedsFromInventory();
 			}
@@ -1211,10 +1219,11 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 		lightBody.Freeze = false;
 		lightBody.AddCollisionExceptionWith(this);
 
+		bool lightShouldBeOn = CurrentRoutine != SurvivalRoutine.Resting && CurrentState != NpcState.Hiding;
 		if (lightBody is Flashlight flashlight)
 		{
 			flashlight.ConfigureForNpcCarry();
-			flashlight.SetLightEnabled(CurrentRoutine != SurvivalRoutine.Resting);
+			flashlight.SetLightEnabled(lightShouldBeOn);
 
 			Vector3 spawnPos = GetLanternAnchorWorldPos();
 			Transform3D xform = new Transform3D(Basis.LookingAt(GetEyeForward(), Vector3.Up), spawnPos);
@@ -1229,7 +1238,7 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 		else if (lightBody is OilLantern lantern)
 		{
 			lantern.ConfigureForNpcCarry(infiniteFuel: false);
-			lantern.SetLightEnabled(CurrentRoutine != SurvivalRoutine.Resting);
+			lantern.SetLightEnabled(lightShouldBeOn);
 
 			Vector3 spawnPos = GetLanternAnchorWorldPos() - Vector3.Up * 0.125f;
 			Transform3D xform = new Transform3D(Basis.Identity, spawnPos);
@@ -1251,7 +1260,7 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 		_lanternLight = null;
 	}
 
-	private void SetCarriedLightEnabled(bool enabled)
+	protected override void SetCarriedLightEnabled(bool enabled)
 	{
 		if (_carriedFlashlight != null && IsInstanceValid(_carriedFlashlight))
 			_carriedFlashlight.SetLightEnabled(enabled);
