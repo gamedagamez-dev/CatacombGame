@@ -6,6 +6,7 @@
 [ext_resource type="Script" path="res://Scenes/Entity/Player/PlayerNeeds.cs" id="4_needs"]
 [ext_resource type="Script" path="res://Scenes/Entity/Player/PlayerNotebook.cs" id="5_notebook"]
 [ext_resource type="Script" path="res://Scenes/Entity/Player/PlayerHealth.cs" id="6_health"]
+[ext_resource type="Script" path="res://Scenes/UI/DebugConsole.cs" id="7_console"]
 
 [sub_resource type="PhysicsMaterial" id="PhysicsMaterial_player"]
 friction = 0.0
@@ -106,3 +107,6 @@ script = ExtResource("4_needs")
 script = ExtResource("6_health")
 
 [node name="PauseMenu" parent="." instance=ExtResource("2_pause")]
+
+[node name="DebugConsole" type="CanvasLayer" parent="."]
+script = ExtResource("7_console")

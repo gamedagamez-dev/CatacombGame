@@ -598,8 +598,12 @@ public partial class NoiseInvestigator : CharacterBody3D
 				break;
 		}
 
+		if (vel.Y > 0.0f && (CurrentStance != NpcStance.Standing || (_generator != null && _generator.IsCrawlspaceWorldPos(GlobalPosition))))
+			vel.Y = 0.0f;
+
 		Velocity = vel;
 		MoveAndSlide();
+		EnforceFloorBoundsSafety();
 
 		UpdateCarriedLantern(dt);
 		UpdateHandSpheresAndAttack(dt);
@@ -2623,21 +2627,39 @@ public partial class NoiseInvestigator : CharacterBody3D
 	private void UpdateStance(float dt)
 	{
 		NpcStance desired = DetermineDesiredStance();
-		float overheadClearance = ProbeCeilingClearance(GlobalPosition);
+		float overheadClearance = ProbeCeilingClearance(GlobalPosition, checkPerimeter: true);
+		CurrentStance = ResolveStanceForClearance(desired, overheadClearance);
+		ApplyStanceGeometry(dt, immediate: false, overheadClearance);
+	}
 
-		// Never rise into a low ceiling or crawlspace arch
+	private void ApplyImmediateStanceForCurrentClearance()
+	{
+		float overheadClearance = ProbeCeilingClearance(GlobalPosition, checkPerimeter: true);
+		NpcStance desired = GetRoutineDesiredStance();
+		CurrentStance = ResolveStanceForClearance(desired, overheadClearance);
+		ApplyStanceGeometry(0.0f, immediate: true, overheadClearance);
+	}
+
+	private NpcStance ResolveStanceForClearance(NpcStance desired, float overheadClearance)
+	{
+		bool inCrawlspace = _generator != null && _generator.IsCrawlspaceWorldPos(GlobalPosition);
 		NpcStance resolved = desired;
-		if (desired == NpcStance.Standing && overheadClearance < StandingHeight + 0.10f)
+
+		// Never rise into a low ceiling, crawlspace arch, or crawlspace tile
+		if (resolved == NpcStance.Standing && (inCrawlspace || overheadClearance < StandingHeight + 0.12f))
 		{
 			resolved = overheadClearance < CrouchHeight + 0.12f ? NpcStance.Prone : NpcStance.Crouching;
 		}
-		else if (desired == NpcStance.Crouching && overheadClearance < CrouchHeight + 0.12f)
+		else if (resolved == NpcStance.Crouching && overheadClearance < CrouchHeight + 0.12f)
 		{
 			resolved = NpcStance.Prone;
 		}
 
-		CurrentStance = resolved;
+		return resolved;
+	}
 
+	private void ApplyStanceGeometry(float dt, bool immediate, float overheadClearance)
+	{
 		float targetHeight = CurrentStance switch
 		{
 			NpcStance.Prone => ProneHeight,
@@ -2645,19 +2667,28 @@ public partial class NoiseInvestigator : CharacterBody3D
 			_ => StandingHeight
 		};
 		float targetRadius = CurrentStance == NpcStance.Prone ? ProneRadius : StandingRadius;
-		float t = Mathf.Clamp(StanceLerpSpeed * dt, 0.0f, 1.0f);
+		float t = immediate ? 1.0f : Mathf.Clamp(StanceLerpSpeed * dt, 0.0f, 1.0f);
 
 		if (_capsuleShape != null && _collisionShape != null)
 		{
-			_capsuleShape.Radius = Mathf.Lerp(_capsuleShape.Radius, targetRadius, t);
+			// Shrink faster when ducking into crawlspaces so fast chases don't wedge under low arches
+			float heightLerp = immediate
+				? 1.0f
+				: Mathf.Clamp((targetHeight < _capsuleShape.Height ? StanceLerpSpeed * 2.4f : StanceLerpSpeed) * dt, 0.0f, 1.0f);
+
+			_capsuleShape.Radius = immediate ? targetRadius : Mathf.Lerp(_capsuleShape.Radius, targetRadius, heightLerp);
 			float minAllowedHeight = _capsuleShape.Radius * 2.0f + 0.02f;
-			_capsuleShape.Height = Mathf.Max(minAllowedHeight, Mathf.Lerp(_capsuleShape.Height, targetHeight, t));
+			float desiredHeight = immediate ? targetHeight : Mathf.Lerp(_capsuleShape.Height, targetHeight, heightLerp);
+
+			// Hard-clamp capsule height below overhead geometry so Jolt never depenetrates the NPC upward through a ceiling
+			float maxSafeHeight = Mathf.Max(minAllowedHeight, overheadClearance - 0.08f);
+			_capsuleShape.Height = Mathf.Clamp(desiredHeight, minAllowedHeight, maxSafeHeight);
 			_currentCapsuleHeight = _capsuleShape.Height;
 			_collisionShape.Position = new Vector3(0.0f, _capsuleShape.Height * 0.5f, 0.0f);
 		}
 		else
 		{
-			_currentCapsuleHeight = Mathf.Lerp(_currentCapsuleHeight, targetHeight, t);
+			_currentCapsuleHeight = immediate ? targetHeight : Mathf.Lerp(_currentCapsuleHeight, targetHeight, t);
 		}
 
 		if (_torsoMesh != null)
@@ -2680,10 +2711,10 @@ public partial class NoiseInvestigator : CharacterBody3D
 				NpcStance.Crouching => -0.28f,
 				_ => 0.0f
 			};
-			_torsoMesh.Position = _torsoMesh.Position.Lerp(targetTorsoPos, t);
-			_torsoMesh.Scale = _torsoMesh.Scale.Lerp(targetTorsoScale, t);
+			_torsoMesh.Position = immediate ? targetTorsoPos : _torsoMesh.Position.Lerp(targetTorsoPos, t);
+			_torsoMesh.Scale = immediate ? targetTorsoScale : _torsoMesh.Scale.Lerp(targetTorsoScale, t);
 			Vector3 torsoRot = _torsoMesh.Rotation;
-			torsoRot.X = Mathf.Lerp(torsoRot.X, targetTorsoPitch, t);
+			torsoRot.X = immediate ? targetTorsoPitch : Mathf.Lerp(torsoRot.X, targetTorsoPitch, t);
 			_torsoMesh.Rotation = torsoRot;
 		}
 
@@ -2695,7 +2726,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 				NpcStance.Crouching => new Vector3(0.0f, CrouchHeadY, -0.10f),
 				_ => _headBaseLocalPos
 			};
-			_head.Position = _head.Position.Lerp(targetHeadPos, t);
+			_head.Position = immediate ? targetHeadPos : _head.Position.Lerp(targetHeadPos, t);
 		}
 
 		if (_lanternHandAnchor != null)
@@ -2706,7 +2737,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 				NpcStance.Crouching => new Vector3(_handStandingLocalPos.X * 0.92f, CrouchHandY, _handStandingLocalPos.Z - 0.08f),
 				_ => _handStandingLocalPos
 			};
-			_lanternAnchorBaseLocalPos = _lanternAnchorBaseLocalPos.Lerp(targetHandPos, t);
+			_lanternAnchorBaseLocalPos = immediate ? targetHandPos : _lanternAnchorBaseLocalPos.Lerp(targetHandPos, t);
 		}
 	}
 
@@ -2714,19 +2745,30 @@ public partial class NoiseInvestigator : CharacterBody3D
 	{
 		NpcStance desired = GetRoutineDesiredStance();
 
-		// Probe ceiling clearance ahead along our heading so the NPC ducks before hitting a low arch
+		// Probe ceiling clearance ahead along our heading (and travel direction) so the NPC ducks before hitting a low arch
 		Vector3 forward = -GlobalTransform.Basis.Z;
 		forward.Y = 0.0f;
 		if (forward.LengthSquared() > 0.001f)
 			forward = forward.Normalized();
 
-		float nearAheadClearance = ProbeCeilingClearance(GlobalPosition + forward * 0.65f);
-		float farAheadClearance = ProbeCeilingClearance(GlobalPosition + forward * 1.25f);
-		float minAheadClearance = Mathf.Min(nearAheadClearance, farAheadClearance);
+		float nearAheadClearance = ProbeCeilingClearance(GlobalPosition + forward * 0.45f, checkPerimeter: false);
+		float midAheadClearance = ProbeCeilingClearance(GlobalPosition + forward * 0.95f, checkPerimeter: false);
+		float farAheadClearance = ProbeCeilingClearance(GlobalPosition + forward * 1.55f, checkPerimeter: false);
+		float minAheadClearance = Mathf.Min(nearAheadClearance, Mathf.Min(midAheadClearance, farAheadClearance));
+
+		Vector3 moveDir = new Vector3(Velocity.X, 0.0f, Velocity.Z);
+		if (moveDir.LengthSquared() > 0.25f)
+		{
+			moveDir = moveDir.Normalized();
+			if (moveDir.Dot(forward) < 0.85f)
+			{
+				minAheadClearance = Mathf.Min(minAheadClearance, ProbeCeilingClearance(GlobalPosition + moveDir * 0.70f, checkPerimeter: false));
+			}
+		}
 
 		if (minAheadClearance < CrouchHeight + 0.12f)
 			return NpcStance.Prone;
-		if (minAheadClearance < StandingHeight + 0.10f && desired == NpcStance.Standing)
+		if (minAheadClearance < StandingHeight + 0.12f && desired == NpcStance.Standing)
 			desired = NpcStance.Crouching;
 
 		// Proactively crouch when inside or about to enter a crawlspace tile
@@ -2778,24 +2820,96 @@ public partial class NoiseInvestigator : CharacterBody3D
 		return desired;
 	}
 
-	private float ProbeCeilingClearance(Vector3 floorWorldPos)
+	private float ProbeCeilingClearance(Vector3 floorWorldPos, bool checkPerimeter = true)
 	{
 		var spaceState = GetWorld3D()?.DirectSpaceState;
 		if (spaceState == null)
 			return StandingHeight + 1.0f;
 
-		Vector3 from = new Vector3(floorWorldPos.X, GlobalPosition.Y + 0.18f, floorWorldPos.Z);
-		Vector3 to = new Vector3(floorWorldPos.X, GlobalPosition.Y + StandingHeight + 0.25f, floorWorldPos.Z);
+		float baseY = GlobalPosition.Y;
+		float maxProbe = StandingHeight + 0.28f;
+		var exclude = new Godot.Collections.Array<Rid> { GetRid() };
+		float minClearance = ProbeCeilingClearanceSingle(spaceState, floorWorldPos.X, floorWorldPos.Z, baseY, maxProbe, exclude);
+
+		if (checkPerimeter)
+		{
+			float r = StandingRadius + 0.04f;
+			minClearance = Mathf.Min(minClearance, ProbeCeilingClearanceSingle(spaceState, floorWorldPos.X + r, floorWorldPos.Z, baseY, maxProbe, exclude));
+			minClearance = Mathf.Min(minClearance, ProbeCeilingClearanceSingle(spaceState, floorWorldPos.X - r, floorWorldPos.Z, baseY, maxProbe, exclude));
+			minClearance = Mathf.Min(minClearance, ProbeCeilingClearanceSingle(spaceState, floorWorldPos.X, floorWorldPos.Z + r, baseY, maxProbe, exclude));
+			minClearance = Mathf.Min(minClearance, ProbeCeilingClearanceSingle(spaceState, floorWorldPos.X, floorWorldPos.Z - r, baseY, maxProbe, exclude));
+		}
+
+		return minClearance;
+	}
+
+	private static float ProbeCeilingClearanceSingle(PhysicsDirectSpaceState3D spaceState, float worldX, float worldZ, float baseY, float maxProbe, Godot.Collections.Array<Rid> exclude)
+	{
+		Vector3 from = new Vector3(worldX, baseY + 0.14f, worldZ);
+		Vector3 to = new Vector3(worldX, baseY + maxProbe, worldZ);
 		var query = PhysicsRayQueryParameters3D.Create(from, to, 1);
 		query.CollideWithAreas = false;
-		query.Exclude = new Godot.Collections.Array<Rid> { GetRid() };
+		query.HitFromInside = true;
+		query.Exclude = exclude;
 
 		var hit = spaceState.IntersectRay(query);
 		if (hit.Count == 0)
-			return StandingHeight + 0.25f;
+			return maxProbe;
 
 		Vector3 hitPos = (Vector3)hit["position"];
-		return Mathf.Max(0.0f, hitPos.Y - GlobalPosition.Y);
+		return Mathf.Max(0.0f, hitPos.Y - baseY);
+	}
+
+	// Safety net: all catacomb floors lie on a single level at _generator.GlobalPosition.Y.
+	// If Jolt depenetration ever ejects an NPC onto a crawlspace roof or below the floor, snap it back down.
+	private void EnforceFloorBoundsSafety()
+	{
+		if (_generator == null)
+			return;
+
+		float floorBaseY = _generator.GlobalPosition.Y;
+		if (GlobalPosition.Y <= floorBaseY + 0.65f && GlobalPosition.Y >= floorBaseY - 1.0f)
+			return;
+
+		Vector3 safePos = ResolveSafeFloorPosition(GlobalPosition, floorBaseY);
+		GlobalPosition = safePos;
+		Velocity = new Vector3(Velocity.X, 0.0f, Velocity.Z);
+		ApplyImmediateStanceForCurrentClearance();
+		_lastProgressPos = GlobalPosition;
+		_stuckTimer = 0.0f;
+	}
+
+	// Probes downward from below crawlspace ceiling height so we always hit the true corridor floor, never the roof.
+	private Vector3 ResolveSafeFloorPosition(Vector3 pos, float floorBaseY)
+	{
+		var spaceState = GetWorld3D()?.DirectSpaceState;
+		if (spaceState != null)
+		{
+			Vector3 from = new Vector3(pos.X, floorBaseY + 0.45f, pos.Z);
+			Vector3 to = new Vector3(pos.X, floorBaseY - 1.0f, pos.Z);
+			var query = PhysicsRayQueryParameters3D.Create(from, to, 1);
+			query.CollideWithAreas = false;
+			query.HitFromInside = false;
+			query.Exclude = new Godot.Collections.Array<Rid> { GetRid() };
+			var hit = spaceState.IntersectRay(query);
+			if (hit.Count > 0)
+			{
+				Vector3 hitPos = (Vector3)hit["position"];
+				Vector3 hitNormal = (Vector3)hit["normal"];
+				if (hitNormal.Y >= 0.65f && hitPos.Y <= floorBaseY + 0.40f)
+				{
+					return new Vector3(pos.X, hitPos.Y + 0.02f, pos.Z);
+				}
+			}
+		}
+
+		if (_generator != null)
+		{
+			Vector3 cellCenter = _generator.GetCellCenterWorld(pos);
+			return new Vector3(cellCenter.X, floorBaseY + 0.08f, cellCenter.Z);
+		}
+
+		return new Vector3(pos.X, floorBaseY + 0.08f, pos.Z);
 	}
 
 	// Checks both left and right shoulder rays so the NPC doesn't try to sprint straight across a corner
@@ -3226,21 +3340,11 @@ public partial class NoiseInvestigator : CharacterBody3D
 		_simplifiedRetreatTimer = 0.0f;
 		_lodCheckTimer = 0.40f;
 
-		// Snap cleanly to the static floor before re-enabling CharacterBody3D physics
-		var spaceState = GetWorld3D()?.DirectSpaceState;
-		if (spaceState != null)
-		{
-			Vector3 from = GlobalPosition + Vector3.Up * 1.25f;
-			Vector3 to = GlobalPosition - Vector3.Up * 2.5f;
-			var query = PhysicsRayQueryParameters3D.Create(from, to, 1);
-			query.CollideWithAreas = false;
-			var hit = spaceState.IntersectRay(query);
-			if (hit.Count > 0)
-			{
-				Vector3 hitPos = (Vector3)hit["position"];
-				GlobalPosition = new Vector3(GlobalPosition.X, hitPos.Y + 0.02f, GlobalPosition.Z);
-			}
-		}
+		// Snap cleanly to the true floor (probing from below crawlspace ceiling height) and fit capsule
+		// to overhead clearance BEFORE re-enabling CharacterBody3D collisions.
+		float floorBaseY = _generator != null ? _generator.GlobalPosition.Y : GlobalPosition.Y;
+		GlobalPosition = ResolveSafeFloorPosition(GlobalPosition, floorBaseY);
+		ApplyImmediateStanceForCurrentClearance();
 
 		if (_hasSavedCollision)
 		{
