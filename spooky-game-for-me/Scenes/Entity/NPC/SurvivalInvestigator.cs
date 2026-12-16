@@ -15,7 +15,8 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 		Patrolling,
 		Scavenging,
 		MovingToItem,
-		ReturningHomeToStash
+		ReturningHomeToStash,
+		FollowSquadLeader
 	}
 
 	private sealed class ItemPhysicsSnapshot
@@ -68,6 +69,10 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 	[Export] public float FlashlightRotationStiffness = 48.0f;
 	[Export] public float FlashlightRotationDamping = 10.0f;
 
+	[ExportGroup("Faction Gear")]
+	[Export] public PackedScene CarriedFlashlightScene;
+	[Export] public PackedScene StarterKnifeScene;
+
 	public SurvivalRoutine CurrentRoutine { get; private set; } = SurvivalRoutine.AtHome;
 	public int SatchelCount => _satchel.Count;
 	public int HomeStashCount => _homeStash.Count;
@@ -87,6 +92,7 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 	private float _patrolPauseTimer;
 	private float _itemScanTimer;
 	private float _needsActionTimer;
+	private float _followRepathTimer;
 	private int _remainingLegs;
 	private RigidBody3D _targetPickupItem;
 	private SurvivalRoutine _routineBeforePickup = SurvivalRoutine.Patrolling;
@@ -103,16 +109,100 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 		_satchelRoot = new Node3D { Name = "NpcSatchel" };
 		AddChild(_satchelRoot);
 
+		ApplyFactionProfile();
+
 		base._Ready();
 
-		_homeDecisionTimer = _rng.RandfRange(HomeIdleMinSeconds, HomeIdleMaxSeconds);
+		if (Faction == NpcFaction.Police)
+		{
+			SpawnStarterFactionKnife();
+		}
+
+		_homeDecisionTimer = _rng.RandfRange(HomeIdleMinSeconds * 0.45f, HomeIdleMaxSeconds);
 		CurrentRoutine = SurvivalRoutine.AtHome;
 		SetActivity(NpcActivity.Idle);
 	}
 
-	// Spawns a finite-fuel OilLantern so the survival AI has to manage and refill its light source.
+	private void ApplyFactionProfile()
+	{
+		switch (Faction)
+		{
+			case NpcFaction.Cultist:
+				PreferLightsOff = true;
+				PreferAmbushApproach = true;
+				AmbushTriggerDistance = 3.4f;
+				BaseAwareness = 1.15f;
+				MinPatrolLegs = 1;
+				MaxPatrolLegs = 2;
+				MaxScavengeLegs = 3;
+				PatrolChanceWhenSupplied = 0.28f;
+				HomeIdleMinSeconds = 9.0f;
+				HomeIdleMaxSeconds = 18.0f;
+				break;
+
+			case NpcFaction.Cataphile:
+				PreferLightsOff = false;
+				PreferAmbushApproach = false;
+				BaseAwareness = 0.85f;
+				MinPatrolLegs = 3;
+				MaxPatrolLegs = 6;
+				MaxScavengeLegs = 6;
+				PatrolChanceWhenSupplied = 0.65f;
+				HomeIdleMinSeconds = 3.0f;
+				HomeIdleMaxSeconds = 7.0f;
+				break;
+
+			case NpcFaction.Police:
+				PreferLightsOff = false;
+				PreferAmbushApproach = false;
+				BaseAwareness = 1.38f;
+				WalkSpeed = 3.9f;
+				AlertSpeed = 5.0f;
+				ChaseSpeed = 6.2f;
+				LosMemorySeconds = 2.6f;
+				PostLosSearchPriorityDuration = 16.0f;
+				SearchSpotCount = 5;
+				SearchRadiusSteps = 3;
+				MinPatrolLegs = 5;
+				MaxPatrolLegs = 9;
+				MaxScavengeLegs = 4;
+				PatrolChanceWhenSupplied = 0.88f;
+				HomeIdleMinSeconds = 2.5f;
+				HomeIdleMaxSeconds = 5.5f;
+				break;
+		}
+	}
+
+	private void SpawnStarterFactionKnife()
+	{
+		StarterKnifeScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/knife.tscn");
+		if (StarterKnifeScene == null)
+			return;
+
+		if (StarterKnifeScene.Instantiate() is not Knife knife)
+			return;
+
+		knife.Name = "PoliceStarterKnife";
+		RecordDefaultSnapshot(knife);
+		StowInSatchel(knife);
+	}
+
+	// Spawns a faction-appropriate starter light: Police & Cataphiles start with Flashlights,
+	// while Cultists strictly use OilLanterns (kept off whenever possible).
 	protected override void SpawnCarriedLantern()
 	{
+		if (Faction == NpcFaction.Police || Faction == NpcFaction.Cataphile)
+		{
+			CarriedFlashlightScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/flashlight.tscn");
+			if (CarriedFlashlightScene != null && CarriedFlashlightScene.Instantiate() is Flashlight flashlight)
+			{
+				flashlight.Name = "CarriedFlashlight";
+				RecordDefaultSnapshot(flashlight);
+				EquipLightSource(flashlight);
+				return;
+			}
+		}
+
 		CarriedLanternScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/oil_lantern.tscn");
 		if (CarriedLanternScene == null)
 			return;
@@ -141,12 +231,20 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 			return;
 		}
 
-		SetCarriedLightEnabled(true);
+		SetCarriedLightEnabled(!ShouldKeepLightOff());
 		SetActivity(CurrentState == NpcState.Chasing ? NpcActivity.Hunting : NpcActivity.Patrolling);
 	}
 
 	protected override void OnSearchComplete()
 	{
+		// Cataphile followers rejoin their traveling group after hiding or checking a sound
+		if (Faction == NpcFaction.Cataphile && NpcFactionCoordinator.GetSquadLeader(SquadId) != this)
+		{
+			CurrentState = NpcState.Idle;
+			BeginFollowingSquadLeader();
+			return;
+		}
+
 		// If carrying loot or tired/low on needs, head home; otherwise resume patrolling/scavenging naturally
 		if (ShouldReturnHomeNow())
 		{
@@ -178,7 +276,8 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 		return CurrentRoutine == SurvivalRoutine.Patrolling
 			|| CurrentRoutine == SurvivalRoutine.Scavenging
 			|| CurrentRoutine == SurvivalRoutine.MovingToItem
-			|| CurrentRoutine == SurvivalRoutine.ReturningHomeToStash;
+			|| CurrentRoutine == SurvivalRoutine.ReturningHomeToStash
+			|| CurrentRoutine == SurvivalRoutine.FollowSquadLeader;
 	}
 
 	protected override bool ShouldAllowCrawlspacesInPath()
@@ -223,6 +322,10 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 			else
 				BeginReturningHomeToStash();
 		}
+		else if (CurrentRoutine == SurvivalRoutine.FollowSquadLeader)
+		{
+			_followRepathTimer = 0.25f;
+		}
 		else if (CurrentRoutine == SurvivalRoutine.ReturningHomeToStash)
 		{
 			// If home is somehow blocked, settle cleanly at home state so it doesn't stall
@@ -253,6 +356,10 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 				UpdateRoaming(dt, ref vel, sweepScale);
 				break;
 
+			case SurvivalRoutine.FollowSquadLeader:
+				UpdateFollowSquadLeader(dt, ref vel, sweepScale);
+				break;
+
 			case SurvivalRoutine.MovingToItem:
 				UpdateMovingToItem(dt, ref vel);
 				break;
@@ -279,9 +386,9 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 			}
 		}
 
-		// Periodically scan for valuable world items while patrolling or scavenging
+		// Periodically scan for valuable world items while patrolling, scavenging, or traveling with squad
 		if (CurrentState == NpcState.Idle &&
-			(CurrentRoutine == SurvivalRoutine.Patrolling || CurrentRoutine == SurvivalRoutine.Scavenging))
+			(CurrentRoutine == SurvivalRoutine.Patrolling || CurrentRoutine == SurvivalRoutine.Scavenging || CurrentRoutine == SurvivalRoutine.FollowSquadLeader))
 		{
 			_itemScanTimer -= dt;
 			if (_itemScanTimer <= 0.0f)
@@ -468,10 +575,37 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 		PruneInvalidEntries();
 		TrySatisfyNeedsFromInventory();
 
-		if (Fatigue >= FatigueRestThreshold)
+		bool needsRest = Fatigue >= FatigueRestThreshold;
+		if (needsRest)
 		{
 			BeginResting();
 			return;
+		}
+
+		if (Faction != NpcFaction.None && SquadId > 0)
+		{
+			SquadRole role = NpcFactionCoordinator.RequestNextRoutineRole(this, NeedsScavengingRun(), needsRest);
+			switch (role)
+			{
+				case SquadRole.Resting:
+					BeginResting();
+					return;
+				case SquadRole.GuardHome:
+					_homeDecisionTimer = _rng.RandfRange(HomeIdleMinSeconds, HomeIdleMaxSeconds);
+					return;
+				case SquadRole.FollowLeader:
+					PrepareOutingLoadout();
+					BeginFollowingSquadLeader();
+					return;
+				case SquadRole.Scavenge:
+					PrepareOutingLoadout();
+					BeginScavenging();
+					return;
+				case SquadRole.Patrol:
+					PrepareOutingLoadout();
+					BeginPatrolling();
+					return;
+			}
 		}
 
 		// Before heading out, always equip the highest-value usable light (e.g. Flashlight over OilLantern)
@@ -508,7 +642,7 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 	{
 		if (Fatigue <= FatigueRestDoneThreshold)
 		{
-			SetCarriedLightEnabled(true);
+			SetCarriedLightEnabled(!ShouldKeepLightOff());
 			CurrentRoutine = SurvivalRoutine.AtHome;
 			SetActivity(NpcActivity.Idle);
 			_homeDecisionTimer = _rng.RandfRange(2.5f, 5.5f);
@@ -524,7 +658,7 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 	{
 		CurrentRoutine = SurvivalRoutine.Patrolling;
 		SetActivity(NpcActivity.Patrolling);
-		SetCarriedLightEnabled(true);
+		SetCarriedLightEnabled(!ShouldKeepLightOff());
 		_remainingLegs = _rng.RandiRange(MinPatrolLegs, MaxPatrolLegs);
 		_patrolPauseTimer = 0.0f;
 		PickNextRoamWaypoint();
@@ -539,7 +673,7 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 	{
 		CurrentRoutine = SurvivalRoutine.Scavenging;
 		SetActivity(NpcActivity.SearchingForSupplies);
-		SetCarriedLightEnabled(true);
+		SetCarriedLightEnabled(!ShouldKeepLightOff());
 		_remainingLegs = _rng.RandiRange(3, MaxScavengeLegs);
 		_patrolPauseTimer = 0.0f;
 		PickNextRoamWaypoint();
@@ -550,11 +684,65 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 		}
 	}
 
+	private void BeginFollowingSquadLeader()
+	{
+		CurrentRoutine = SurvivalRoutine.FollowSquadLeader;
+		SetActivity(NpcActivity.Patrolling);
+		SetCarriedLightEnabled(!ShouldKeepLightOff());
+		_followRepathTimer = 0.0f;
+	}
+
+	private void UpdateFollowSquadLeader(float dt, ref Vector3 vel, float sweepScale)
+	{
+		NoiseInvestigator leader = NpcFactionCoordinator.GetSquadLeader(SquadId);
+		if (leader == null || !IsInstanceValid(leader) || leader.IsDead || leader == this)
+		{
+			if (NeedsScavengingRun())
+				BeginScavenging();
+			else
+				BeginPatrolling();
+			return;
+		}
+
+		float distToLeader = GlobalPosition.DistanceTo(leader.GlobalPosition);
+		if (leader is SurvivalInvestigator leaderSurv && leaderSurv.CurrentRoutine == SurvivalRoutine.Resting && distToLeader <= 3.2f)
+		{
+			if (Fatigue > 0.30f)
+				BeginResting();
+			else
+			{
+				vel.X = Mathf.Lerp(vel.X, 0.0f, 8.0f * dt);
+				vel.Z = Mathf.Lerp(vel.Z, 0.0f, 8.0f * dt);
+				SweepHead(dt, speed: 0.75f * sweepScale, maxAngleDeg: 35.0f);
+			}
+			return;
+		}
+
+		if (distToLeader <= 2.35f)
+		{
+			vel.X = Mathf.Lerp(vel.X, 0.0f, 8.0f * dt);
+			vel.Z = Mathf.Lerp(vel.Z, 0.0f, 8.0f * dt);
+			SweepHead(dt, speed: 0.9f * sweepScale, maxAngleDeg: 36.0f);
+			return;
+		}
+
+		_followRepathTimer -= dt;
+		if (_followRepathTimer <= 0.0f)
+		{
+			_followRepathTimer = 0.65f;
+			_activeMoveSpeed = distToLeader > 6.0f ? AlertSpeed : WalkSpeed;
+			SetPathTo(leader.GlobalPosition);
+		}
+
+		FollowPath(dt, ref vel, onArrived: null);
+		SweepHead(dt, speed: 0.9f * sweepScale, maxAngleDeg: 28.0f);
+	}
+
 	private void BeginReturningHomeToStash()
 	{
 		CurrentRoutine = SurvivalRoutine.ReturningHomeToStash;
 		SetActivity(NpcActivity.Idle);
-		SetCarriedLightEnabled(true);
+		SetCarriedLightEnabled(!ShouldKeepLightOff());
 		_activeMoveSpeed = WalkSpeed;
 		SetPathTo(_homePosition);
 
@@ -607,7 +795,22 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 		}
 
 		bool includeCrawlspaces = CurrentRoutine == SurvivalRoutine.Scavenging;
-		Vector3 nextPoint = _generator.GetRandomWalkablePoint(GlobalPosition, minDistance: _generator.TileSize * 2.0f, includeCrawlspaces: includeCrawlspaces);
+		Vector3 nextPoint;
+
+		if (Faction == NpcFaction.Cultist)
+		{
+			// Cultists prefer staying near their home tile/area with their friends
+			List<Vector3> localPoints = _generator.GetNearbySearchPoints(_homePosition, maxPoints: 4, maxTileSteps: 2, includeCrawlspaces: includeCrawlspaces);
+			nextPoint = localPoints.Count > 0
+				? localPoints[_rng.RandiRange(0, localPoints.Count - 1)]
+				: _homePosition;
+		}
+		else
+		{
+			float minDist = Faction == NpcFaction.Police ? _generator.TileSize * 3.5f : _generator.TileSize * 2.0f;
+			nextPoint = _generator.GetRandomWalkablePoint(GlobalPosition, minDistance: minDist, includeCrawlspaces: includeCrawlspaces);
+		}
+
 		_activeMoveSpeed = WalkSpeed;
 		SetPathTo(nextPoint);
 	}
@@ -762,6 +965,10 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 	private float EvaluatePickupDesirability(RigidBody3D item, float distance)
 	{
 		AiItemCategory category = ItemValueCatalog.GetCategory(item);
+		// Cultists will only use lanterns and ignore flashlights & batteries
+		if (Faction == NpcFaction.Cultist && (item is Flashlight || category == AiItemCategory.Battery))
+			return 0.0f;
+
 		float effectiveValue = ItemValueCatalog.GetEffectiveValue(item);
 		if (effectiveValue <= 0.0f)
 			return 0.0f;
@@ -856,6 +1063,12 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 
 	private void ResumeRoutineAfterPickup()
 	{
+		if (_routineBeforePickup == SurvivalRoutine.FollowSquadLeader)
+		{
+			BeginFollowingSquadLeader();
+			return;
+		}
+
 		if (ShouldReturnHomeNow())
 		{
 			BeginReturningHomeToStash();
@@ -1026,12 +1239,15 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 
 	private void DepositSurplusToHomeStash()
 	{
-		// Deposit everything from the satchel into the home stash on arrival so the AI never hoards in its pack
+		// Deposit everything from the satchel into the home stash on arrival so the AI never hoards in its pack.
+		// Police keep their service knife on hand at all times.
 		for (int i = _satchel.Count - 1; i >= 0; i--)
 		{
 			RigidBody3D item = _satchel[i];
 			if (item != null && IsInstanceValid(item))
 			{
+				if (Faction == NpcFaction.Police && item is Knife)
+					continue;
 				DepositItemToHomeStash(item);
 			}
 			else
@@ -1129,10 +1345,17 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 
 	private float EvaluateLightScoreForNpc(RigidBody3D lightBody, bool includeHomeStash)
 	{
+		// Cultists strictly refuse flashlights and only use lanterns
+		if (Faction == NpcFaction.Cultist && lightBody is Flashlight)
+			return -100.0f;
+
 		AiItemCategory fuelCat = lightBody is Flashlight ? AiItemCategory.Battery : AiItemCategory.Oil;
 		bool hasFuel = CountInCollection(_satchel, fuelCat) > 0
 			|| (includeHomeStash && CountInCollection(_homeStash, fuelCat) > 0);
-		return ItemValueCatalog.EvaluateLightCarryScore(lightBody, hasFuel);
+		float score = ItemValueCatalog.EvaluateLightCarryScore(lightBody, hasFuel);
+		if (Faction == NpcFaction.Police && lightBody is Flashlight && ItemValueCatalog.IsLightUsable(lightBody))
+			score += 15.0f;
+		return score;
 	}
 
 	private void TryEquipBestAvailableLight(bool includeHomeStash)
@@ -1219,7 +1442,7 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 		lightBody.Freeze = false;
 		lightBody.AddCollisionExceptionWith(this);
 
-		bool lightShouldBeOn = CurrentRoutine != SurvivalRoutine.Resting && CurrentState != NpcState.Hiding;
+		bool lightShouldBeOn = CurrentRoutine != SurvivalRoutine.Resting && CurrentState != NpcState.Hiding && !ShouldKeepLightOff();
 		if (lightBody is Flashlight flashlight)
 		{
 			flashlight.ConfigureForNpcCarry();
@@ -1262,6 +1485,9 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 
 	protected override void SetCarriedLightEnabled(bool enabled)
 	{
+		if (enabled && ShouldKeepLightOff())
+			enabled = false;
+
 		if (_carriedFlashlight != null && IsInstanceValid(_carriedFlashlight))
 			_carriedFlashlight.SetLightEnabled(enabled);
 		if (_carriedLantern != null && IsInstanceValid(_carriedLantern))

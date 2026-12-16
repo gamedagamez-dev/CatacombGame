@@ -164,6 +164,13 @@ public partial class NoiseInvestigator : CharacterBody3D
 	[Export] public float DesperationDuration = 3.2f;
 	[Export] public float DesperationCooldownScale = 0.78f;
 
+	[ExportGroup("Faction")]
+	[Export] public NpcFaction Faction = NpcFaction.None;
+	public int SquadId { get; set; } = -1;
+	public bool PreferLightsOff { get; protected set; }
+	public bool PreferAmbushApproach { get; protected set; }
+	public float AmbushTriggerDistance { get; protected set; } = 3.2f;
+
 	[ExportGroup("Footstep Acoustics")]
 	[Export] public AudioStream FootstepSound;
 	[Export] public float StrideDistance = 1.45f;
@@ -175,8 +182,9 @@ public partial class NoiseInvestigator : CharacterBody3D
 	public float HealthNormalized => MaxHealth > 0.0f ? Mathf.Clamp(CurrentHealth / MaxHealth, 0.0f, 1.0f) : 0.0f;
 	public bool IsDead { get; protected set; }
 	public float Fear { get; protected set; }
-	public bool IsSqueamishOrAfraid => EnemyType == NpcArchetype.Timid || Fear >= FearHideThreshold;
+	public bool IsSqueamishOrAfraid => EnemyType == NpcArchetype.Timid || Fear >= FearHideThreshold || NpcFactionCoordinator.IsAvoidantFaction(Faction);
 	public bool IsHiding => CurrentState == NpcState.Hiding;
+	public bool IsAmbushStalking => PreferAmbushApproach && !_ambushSprung && (CurrentState == NpcState.Chasing || CurrentState == NpcState.InvestigatingMove || CurrentState == NpcState.SearchingMove);
 	public bool ShouldFleeFromThreats => Fear >= FearFleeThreshold;
 	public bool ShouldAvoidInvestigating => Fear >= FearAvoidInvestigateThreshold;
 	public bool IsDesperate => _desperationTimer > 0.0f;
@@ -254,6 +262,9 @@ public partial class NoiseInvestigator : CharacterBody3D
 	private Node3D _hideThreat;
 	private Vector3 _lastHideThreatPos;
 	private float _hideRelocateCooldown;
+	protected Node3D _combatTarget;
+	protected bool _ambushSprung;
+	private float _lastSquadBroadcastTime = -99.0f;
 
 	public void Initialize(CatacombGenerator generator, Vector3 homePosition)
 	{
@@ -323,6 +334,16 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 		SpawnCarriedLantern();
 		BuildHandSpheres();
+		ApplyFactionVisuals();
+
+		if (SquadId > 0)
+		{
+			NpcFactionCoordinator.RegisterMember(SquadId, this);
+		}
+		if (ShouldKeepLightOff())
+		{
+			SetCarriedLightEnabled(false);
+		}
 
 		if (AcousticSystem.Instance != null)
 		{
@@ -332,6 +353,10 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	public override void _ExitTree()
 	{
+		if (SquadId > 0)
+		{
+			NpcFactionCoordinator.UnregisterMember(SquadId, this);
+		}
 		if (AcousticSystem.Instance != null)
 		{
 			AcousticSystem.Instance.SoundEmitted -= OnSoundEmitted;
@@ -340,8 +365,11 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	private void OnSoundEmitted(AcousticEvent soundEvent)
 	{
-		// Don't react to our own footsteps, active chases/fleeing, or post-LOS directional search
+		// Don't react to our own footsteps, friendly allies, active chases/fleeing, or post-LOS directional search
 		if (IsDead || soundEvent.Source == this || AcousticSystem.Instance == null || CurrentState == NpcState.Chasing || CurrentState == NpcState.Fleeing || IsInPostLosPriorityWindow())
+			return;
+
+		if (soundEvent.Source is NoiseInvestigator soundNpc && NpcFactionCoordinator.IsFriendly(this, soundNpc))
 			return;
 
 		bool squeamishOrAfraid = IsSqueamishOrAfraid;
@@ -528,7 +556,9 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	protected virtual void OnSearchComplete()
 	{
-		SetCarriedLightEnabled(true);
+		_combatTarget = null;
+		_ambushSprung = false;
+		SetCarriedLightEnabled(!ShouldKeepLightOff());
 		_activeMoveSpeed = WalkSpeed;
 		SetPathTo(_homePosition);
 		CurrentState = NpcState.Returning;
@@ -581,9 +611,10 @@ public partial class NoiseInvestigator : CharacterBody3D
 				_alertness = MaxAlertness;
 				_alertnessHoldTimer = AlertnessHoldDuration;
 
-				if (squeamishOrAfraid || ShouldFleeFromThreats)
+				if (squeamishOrAfraid || ShouldFleeFromThreats || !NpcFactionCoordinator.IsHostileToPlayer(Faction))
 				{
 					float distToPlayer = GlobalPosition.DistanceTo(_player.GlobalPosition);
+					BroadcastThreatWithCooldown(_player, _player.GlobalPosition);
 					if (squeamishOrAfraid && distToPlayer > HidePanicDistance * 1.35f)
 						StartHidingFrom(_player.GlobalPosition, _player);
 					else
@@ -593,24 +624,31 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 				if (CurrentState != NpcState.Chasing && DebugPrintSenses)
 				{
-					GD.Print($"[NoiseInvestigator] Spotted player (exposure={exposure:F2}, light={illumination:F2}, vis={visibilityScore:F2}, aware={Awareness:F2}, alert={_alertness:F2}, fear={Fear:F2}).");
+					GD.Print($"[{Name}] Spotted player (faction={Faction}, exposure={exposure:F2}, light={illumination:F2}, vis={visibilityScore:F2}, aware={Awareness:F2}, alert={_alertness:F2}, fear={Fear:F2}).");
 				}
 
+				if (CurrentState != NpcState.Chasing || _combatTarget != _player)
+				{
+					_ambushSprung = !PreferAmbushApproach || GlobalPosition.DistanceTo(_player.GlobalPosition) <= AmbushTriggerDistance;
+				}
+				_combatTarget = _player;
 				_searchPoints.Clear();
 				_investigatingLightId = 0;
 				CurrentState = NpcState.Chasing;
-				_activeMoveSpeed = ChaseSpeed;
+				_activeMoveSpeed = IsAmbushStalking ? WalkSpeed : ChaseSpeed;
+				BroadcastThreatWithCooldown(_player, _player.GlobalPosition);
 				OnDisturbanceStarted();
 				return;
 			}
 
 			HasLineOfSightToPlayer = false;
 
-			// Partial glimpse in the dark: hide/flee if squeamish or fearful, otherwise investigate cautiously
+			// Partial glimpse in the dark: hide/flee if squeamish/avoidant, otherwise investigate or ambush-stalk
 			if (_detectionLevel >= SuspicionInvestigateThreshold && CurrentState != NpcState.Chasing && CurrentState != NpcState.Fleeing && _retargetTimer <= 0.0f && !IsInPostLosPriorityWindow())
 			{
-				if (squeamishOrAfraid)
+				if (squeamishOrAfraid || !NpcFactionCoordinator.IsHostileToPlayer(Faction))
 				{
+					BroadcastThreatWithCooldown(_player, _lastKnownPlayerPos);
 					if (GlobalPosition.DistanceTo(_player.GlobalPosition) <= HidePanicDistance)
 						StartFleeingFrom(_player);
 					else
@@ -627,7 +665,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 					AddAlertness(AlertnessGainOnSightGlimpse);
 					if (DebugPrintSenses)
 					{
-						GD.Print($"[NoiseInvestigator] Suspicious glimpse of player (detect={_detectionLevel:F2}, exposure={exposure:F2}, light={illumination:F2}, aware={Awareness:F2}, alert={_alertness:F2}).");
+						GD.Print($"[{Name}] Suspicious glimpse of player (detect={_detectionLevel:F2}, exposure={exposure:F2}, light={illumination:F2}, aware={Awareness:F2}, alert={_alertness:F2}).");
 					}
 					_retargetTimer = RetargetCooldown / Mathf.Clamp(senseMult, 0.55f, 1.85f);
 					StartInvestigating(_lastKnownPlayerPos, WalkSpeed);
@@ -641,12 +679,13 @@ public partial class NoiseInvestigator : CharacterBody3D
 			_detectionLevel = Mathf.Max(0.0f, _detectionLevel - effectiveDecay * SenseCheckInterval);
 		}
 
-		// Check for other visible NPCs when squeamish or fearful so they hide or flee from other enemies
+		// Check for other visible NPCs: avoidant/squeamish NPCs hide or flee; hostile factions (Cultist/Police) engage
 		if (squeamishOrAfraid || ShouldFleeFromThreats)
 		{
 			NoiseInvestigator nearbyNpc = FindNearestVisibleNpcThreat();
 			if (nearbyNpc != null)
 			{
+				BroadcastThreatWithCooldown(nearbyNpc, nearbyNpc.GlobalPosition);
 				float npcDist = GlobalPosition.DistanceTo(nearbyNpc.GlobalPosition);
 				if (squeamishOrAfraid && npcDist > HidePanicDistance)
 					StartHidingFrom(nearbyNpc.GlobalPosition, nearbyNpc);
@@ -655,8 +694,31 @@ public partial class NoiseInvestigator : CharacterBody3D
 				return;
 			}
 		}
+		else if (Faction == NpcFaction.Cultist || Faction == NpcFaction.Police)
+		{
+			NoiseInvestigator hostileNpc = FindNearestVisibleHostileNpc();
+			if (hostileNpc != null)
+			{
+				_lastKnownPlayerPos = hostileNpc.GlobalPosition;
+				_losMemoryTimer = LosMemorySeconds;
+				_alertness = MaxAlertness;
+				_alertnessHoldTimer = AlertnessHoldDuration;
+				if (CurrentState != NpcState.Chasing || _combatTarget != hostileNpc)
+				{
+					_ambushSprung = !PreferAmbushApproach || GlobalPosition.DistanceTo(hostileNpc.GlobalPosition) <= AmbushTriggerDistance;
+				}
+				_combatTarget = hostileNpc;
+				_searchPoints.Clear();
+				_investigatingLightId = 0;
+				CurrentState = NpcState.Chasing;
+				_activeMoveSpeed = IsAmbushStalking ? WalkSpeed : ChaseSpeed;
+				BroadcastThreatWithCooldown(hostileNpc, hostileNpc.GlobalPosition);
+				OnDisturbanceStarted();
+				return;
+			}
+		}
 
-		// If we were chasing and lost sight of the player, prioritize searching unless fear suppresses investigating
+		// If we were chasing and lost sight of the target, prioritize searching unless fear suppresses investigating
 		if (CurrentState == NpcState.Chasing && _losMemoryTimer <= 0.0f)
 		{
 			if (ShouldAvoidInvestigating)
@@ -676,7 +738,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 			if (DebugPrintSenses)
 			{
-				GD.Print($"[NoiseInvestigator] Lost sight of player; prioritizing search along dir {_lastKnownPlayerMoveDir}.");
+				GD.Print($"[{Name}] Lost sight of target; prioritizing search along dir {_lastKnownPlayerMoveDir}.");
 			}
 
 			_detectionLevel = Mathf.Min(_detectionLevel, 0.55f);
@@ -693,31 +755,53 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	private void UpdateChaseMovement(float dt, ref Vector3 vel)
 	{
-		if (_player != null && IsInstanceValid(_player) && _player.Health != null && _player.Health.IsDead)
+		Node3D activeTarget = (_combatTarget != null && IsInstanceValid(_combatTarget)) ? _combatTarget : _player;
+		bool targetDead = activeTarget == null || !IsInstanceValid(activeTarget)
+			|| (activeTarget is Player3d tp && tp.Health != null && tp.Health.IsDead)
+			|| (activeTarget is NoiseInvestigator tn && tn.IsDead);
+		if (targetDead)
 		{
 			HasLineOfSightToPlayer = false;
+			_combatTarget = null;
 			_detectionLevel = 0.0f;
 			OnSearchComplete();
 			return;
 		}
 
-		if (ShouldFleeFromThreats && _player != null && IsInstanceValid(_player))
+		if (ShouldFleeFromThreats)
 		{
-			StartFleeingFrom(_player);
+			StartFleeingFrom(activeTarget);
 			return;
 		}
 
-		Vector3 targetPos = HasLineOfSightToPlayer && _player != null && IsInstanceValid(_player)
-			? _player.GlobalPosition
-			: _lastKnownPlayerPos;
+		bool hasLosToTarget = activeTarget == _player
+			? HasLineOfSightToPlayer
+			: HasClearSightRay(GetEyePosition(), activeTarget.GlobalPosition + Vector3.Up * 0.9f, activeTarget);
+		if (hasLosToTarget)
+		{
+			_lastKnownPlayerPos = activeTarget.GlobalPosition;
+			_losMemoryTimer = LosMemorySeconds;
+		}
 
+		Vector3 targetPos = hasLosToTarget ? activeTarget.GlobalPosition : _lastKnownPlayerPos;
 		Vector3 toTarget = targetPos - GlobalPosition;
 		toTarget.Y = 0.0f;
 		float dist = toTarget.Length();
 
-		if (_player != null && IsInstanceValid(_player) && (_player.Health == null || !_player.Health.IsDead) && dist <= MeleeAttackRange && HasLineOfSightToPlayer)
+		// Cultist ambush logic: sneak up quietly with lights off until close enough to spring the attack
+		if (PreferAmbushApproach && !_ambushSprung)
 		{
-			TryMeleeAttack(_player);
+			SetCarriedLightEnabled(false);
+			if (dist <= AmbushTriggerDistance)
+			{
+				_ambushSprung = true;
+			}
+		}
+
+		if (dist <= MeleeAttackRange && hasLosToTarget)
+		{
+			_ambushSprung = true;
+			TryMeleeAttack(activeTarget);
 		}
 
 		if (dist <= StopDistanceFromPlayer)
@@ -734,13 +818,15 @@ public partial class NoiseInvestigator : CharacterBody3D
 			return;
 		}
 
-		// If a corner blocks a body-width straight line (e.g. player ducked around a corner during memory grace),
+		float desiredSpeed = IsAmbushStalking ? WalkSpeed : ChaseSpeed;
+
+		// If a corner blocks a body-width straight line (e.g. target ducked around a corner during memory grace),
 		// follow corridor waypoints instead of ramming straight into the wall.
 		if (HasClearBodyPathTo(targetPos))
 		{
 			Vector3 desiredDir = toTarget / dist;
 			Vector3 steeredDir = ComputeSteeredMoveDir(desiredDir);
-			float effectiveChaseSpeed = GetEffectiveMoveSpeed(ChaseSpeed);
+			float effectiveChaseSpeed = GetEffectiveMoveSpeed(desiredSpeed);
 			vel.X = Mathf.Lerp(vel.X, steeredDir.X * effectiveChaseSpeed, 10.0f * dt);
 			vel.Z = Mathf.Lerp(vel.Z, steeredDir.Z * effectiveChaseSpeed, 10.0f * dt);
 
@@ -755,7 +841,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 				_chaseRepathTimer = 0.35f;
 				SetPathTo(targetPos);
 			}
-			_activeMoveSpeed = ChaseSpeed;
+			_activeMoveSpeed = desiredSpeed;
 			FollowPath(dt, ref vel, onArrived: null);
 		}
 
@@ -972,6 +1058,11 @@ public partial class NoiseInvestigator : CharacterBody3D
 				_externalLights.RemoveAt(i);
 				continue;
 			}
+
+			// Ignore lights carried by friendly same-squad / same-faction allies
+			NoiseInvestigator lightNpcOwner = FindNpcOwnerForNode(light);
+			if (lightNpcOwner != null && NpcFactionCoordinator.IsFriendly(this, lightNpcOwner))
+				continue;
 
 			ulong lightId = light.GetInstanceId();
 			if (!_lightMemories.TryGetValue(lightId, out LightMemory mem))
@@ -1427,29 +1518,47 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 		if (attacker != null && IsInstanceValid(attacker))
 		{
+			_ambushSprung = true;
+			BroadcastThreatWithCooldown(attacker, attacker.GlobalPosition);
+
 			if (ShouldFleeFromThreats)
 			{
 				StartFleeingFrom(attacker);
 			}
 			else if (attacker is Player3d playerAttacker && CurrentState != NpcState.Chasing)
 			{
+				_combatTarget = playerAttacker;
 				_lastKnownPlayerPos = playerAttacker.GlobalPosition;
 				_losMemoryTimer = LosMemorySeconds;
 				_searchPoints.Clear();
 				CurrentState = NpcState.Chasing;
 				_activeMoveSpeed = ChaseSpeed;
-				SetCarriedLightEnabled(true);
+				SetCarriedLightEnabled(!ShouldKeepLightOff());
 				OnDisturbanceStarted();
 			}
-			else if (attacker is NoiseInvestigator npcAttacker && !npcAttacker.IsDead && GlobalPosition.DistanceTo(npcAttacker.GlobalPosition) <= MeleeAttackRange + 0.35f)
+			else if (attacker is NoiseInvestigator npcAttacker && !npcAttacker.IsDead && !NpcFactionCoordinator.IsFriendly(this, npcAttacker))
 			{
-				TryMeleeAttack(npcAttacker);
+				_combatTarget = npcAttacker;
+				_lastKnownPlayerPos = npcAttacker.GlobalPosition;
+				_losMemoryTimer = LosMemorySeconds;
+				_searchPoints.Clear();
+				CurrentState = NpcState.Chasing;
+				_activeMoveSpeed = ChaseSpeed;
+				OnDisturbanceStarted();
+				if (GlobalPosition.DistanceTo(npcAttacker.GlobalPosition) <= MeleeAttackRange + 0.35f)
+				{
+					TryMeleeAttack(npcAttacker);
+				}
 			}
 		}
 	}
 
 	protected virtual void OnDefeated()
 	{
+		if (SquadId > 0)
+		{
+			NpcFactionCoordinator.UnregisterMember(SquadId, this);
+		}
 		if (_carriedLantern != null && IsInstanceValid(_carriedLantern))
 		{
 			Node worldRoot = GetTree()?.CurrentScene;
@@ -1624,12 +1733,20 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	private float GetArchetypeBaseFear()
 	{
-		return EnemyType switch
+		float archetypeBase = EnemyType switch
 		{
 			NpcArchetype.Timid => 0.42f,
 			NpcArchetype.Scavenger => 0.24f,
 			NpcArchetype.Hunter => 0.02f,
 			_ => 0.10f // Stalker
+		};
+
+		return Faction switch
+		{
+			NpcFaction.Police => 0.0f,
+			NpcFaction.Cultist => Mathf.Min(archetypeBase, 0.06f),
+			NpcFaction.Cataphile => Mathf.Max(archetypeBase, 0.42f),
+			_ => archetypeBase
 		};
 	}
 
@@ -2001,22 +2118,45 @@ public partial class NoiseInvestigator : CharacterBody3D
 		NoiseInvestigator closest = null;
 		float closestDistSq = NpcThreatDetectRange * NpcThreatDetectRange;
 
-		FindNpcThreatRecursive(root, eyePos, eyeForward, ref closest, ref closestDistSq);
+		FindNpcByRelationRecursive(root, eyePos, eyeForward, requireHostile: false, ref closest, ref closestDistSq);
 		return closest;
 	}
 
-	private void FindNpcThreatRecursive(Node node, Vector3 eyePos, Vector3 eyeForward, ref NoiseInvestigator closest, ref float closestDistSq)
+	private NoiseInvestigator FindNearestVisibleHostileNpc()
+	{
+		Node root = GetTree()?.CurrentScene;
+		if (root == null)
+			return null;
+
+		Vector3 eyePos = GetEyePosition();
+		Vector3 eyeForward = GetEyeForward();
+		NoiseInvestigator closest = null;
+		float range = Mathf.Max(NpcThreatDetectRange, VisionRange * 0.85f);
+		float closestDistSq = range * range;
+
+		FindNpcByRelationRecursive(root, eyePos, eyeForward, requireHostile: true, ref closest, ref closestDistSq);
+		return closest;
+	}
+
+	private void FindNpcByRelationRecursive(Node node, Vector3 eyePos, Vector3 eyeForward, bool requireHostile, ref NoiseInvestigator closest, ref float closestDistSq)
 	{
 		if (node is NoiseInvestigator other && other != this && !other.IsDead)
 		{
-			float distSq = GlobalPosition.DistanceSquaredTo(other.GlobalPosition);
-			if (distSq < closestDistSq)
+			bool matches = requireHostile
+				? NpcFactionCoordinator.IsHostileToNpc(this, other)
+				: NpcFactionCoordinator.ShouldAvoidNpc(this, other);
+			if (matches)
 			{
-				Vector3 targetPos = other.GlobalPosition + Vector3.Up * 1.0f;
-				if (CanSeePoint(eyePos, eyeForward, targetPos, NpcThreatDetectRange, VisionHalfAngleDeg + 20.0f, allowClosePeripheral: true, targetBody: other))
+				float distSq = GlobalPosition.DistanceSquaredTo(other.GlobalPosition);
+				if (distSq < closestDistSq)
 				{
-					closestDistSq = distSq;
-					closest = other;
+					float maxRange = Mathf.Sqrt(closestDistSq);
+					Vector3 targetPos = other.GlobalPosition + Vector3.Up * 1.0f;
+					if (CanSeePoint(eyePos, eyeForward, targetPos, maxRange, VisionHalfAngleDeg + 20.0f, allowClosePeripheral: true, targetBody: other))
+					{
+						closestDistSq = distSq;
+						closest = other;
+					}
 				}
 			}
 		}
@@ -2024,7 +2164,112 @@ public partial class NoiseInvestigator : CharacterBody3D
 		int count = node.GetChildCount();
 		for (int i = 0; i < count; i++)
 		{
-			FindNpcThreatRecursive(node.GetChild(i), eyePos, eyeForward, ref closest, ref closestDistSq);
+			FindNpcByRelationRecursive(node.GetChild(i), eyePos, eyeForward, requireHostile, ref closest, ref closestDistSq);
+		}
+	}
+
+	protected void BroadcastThreatWithCooldown(Node3D threat, Vector3 threatPos)
+	{
+		if (Faction == NpcFaction.None || _elapsedTime - _lastSquadBroadcastTime < 2.2f)
+			return;
+
+		_lastSquadBroadcastTime = _elapsedTime;
+		float assistRange = Faction == NpcFaction.Police ? 28.0f : (Faction == NpcFaction.Cultist ? 18.0f : 14.0f);
+		NpcFactionCoordinator.BroadcastThreatToSquad(this, threat, threatPos, assistRange);
+	}
+
+	public virtual void ReceiveFactionThreatAlert(NoiseInvestigator caller, Node3D threat, Vector3 threatPos)
+	{
+		if (IsDead || threat == this)
+			return;
+
+		AddAlertness(0.35f);
+
+		if (IsSqueamishOrAfraid || ShouldFleeFromThreats)
+		{
+			if (CurrentState != NpcState.Fleeing)
+			{
+				StartHidingFrom(threatPos, threat);
+			}
+			return;
+		}
+
+		if (CurrentState == NpcState.Chasing)
+			return;
+
+		if (threat != null && IsInstanceValid(threat))
+		{
+			_combatTarget = threat;
+			_lastKnownPlayerPos = threatPos;
+			_losMemoryTimer = LosMemorySeconds;
+			_ambushSprung = !PreferAmbushApproach || GlobalPosition.DistanceTo(threatPos) <= AmbushTriggerDistance;
+			_searchPoints.Clear();
+			CurrentState = NpcState.Chasing;
+			_activeMoveSpeed = IsAmbushStalking ? WalkSpeed : ChaseSpeed;
+			OnDisturbanceStarted();
+		}
+		else
+		{
+			StartInvestigating(threatPos, AlertSpeed);
+		}
+	}
+
+	protected virtual bool ShouldKeepLightOff() => PreferLightsOff;
+
+	private static NoiseInvestigator FindNpcOwnerForNode(Node node)
+	{
+		Node curr = node;
+		while (curr != null)
+		{
+			if (curr is NoiseInvestigator npc)
+				return npc;
+			curr = curr.GetParent();
+		}
+		return null;
+	}
+
+	protected void ApplyFactionVisuals()
+	{
+		if (Faction == NpcFaction.None || _torsoMesh == null)
+			return;
+
+		Color bodyColor = Faction switch
+		{
+			NpcFaction.Cultist => new Color(0.24f, 0.08f, 0.09f),   // Dark crimson robes
+			NpcFaction.Cataphile => new Color(0.20f, 0.24f, 0.18f), // Worn olive/explorer jacket
+			NpcFaction.Police => new Color(0.08f, 0.12f, 0.24f),    // Dark navy uniform
+			_ => new Color(0.14f, 0.16f, 0.13f)
+		};
+
+		StandardMaterial3D bodyMat = _torsoMesh.MaterialOverride is StandardMaterial3D existing
+			? (StandardMaterial3D)existing.Duplicate()
+			: new StandardMaterial3D { Roughness = 0.9f };
+		bodyMat.AlbedoColor = bodyColor;
+		_torsoMesh.MaterialOverride = bodyMat;
+
+		if (_head != null)
+		{
+			Color eyeColor = Faction switch
+			{
+				NpcFaction.Cultist => new Color(0.95f, 0.22f, 0.18f),
+				NpcFaction.Cataphile => new Color(0.65f, 0.85f, 0.55f),
+				NpcFaction.Police => new Color(0.42f, 0.72f, 1.0f),
+				_ => new Color(0.95f, 0.72f, 0.28f)
+			};
+
+			string[] eyeNames = { "LeftEye", "RightEye" };
+			foreach (string eyeName in eyeNames)
+			{
+				if (_head.GetNodeOrNull<MeshInstance3D>(eyeName) is MeshInstance3D eyeMesh)
+				{
+					StandardMaterial3D eyeMat = eyeMesh.MaterialOverride is StandardMaterial3D existingEye
+						? (StandardMaterial3D)existingEye.Duplicate()
+						: new StandardMaterial3D { EmissionEnabled = true, EmissionEnergyMultiplier = 2.0f };
+					eyeMat.AlbedoColor = eyeColor;
+					eyeMat.Emission = eyeColor;
+					eyeMesh.MaterialOverride = eyeMat;
+				}
+			}
 		}
 	}
 
@@ -2361,8 +2606,14 @@ public partial class NoiseInvestigator : CharacterBody3D
 		if (inOrEnteringCrawlspace && desired == NpcStance.Standing)
 			desired = NpcStance.Crouching;
 
+		// Cultist ambush stalking: stay crouched and quiet while sneaking up on a target or disturbance
+		if (IsAmbushStalking && desired == NpcStance.Standing)
+		{
+			desired = NpcStance.Crouching;
+		}
+
 		// Tactical chase stance: crouch to peer/pursue when the player drops low or dives into a crawlspace
-		if (CurrentState == NpcState.Chasing && _player != null && IsInstanceValid(_player))
+		if (CurrentState == NpcState.Chasing && _player != null && IsInstanceValid(_player) && (_combatTarget == null || _combatTarget == _player))
 		{
 			float distToPlayer = GlobalPosition.DistanceTo(_player.GlobalPosition);
 			bool playerInCrawlspace = _generator != null && _generator.IsCrawlspaceWorldPos(_player.GlobalPosition);
@@ -2628,6 +2879,8 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	protected virtual void SetCarriedLightEnabled(bool enabled)
 	{
+		if (enabled && ShouldKeepLightOff())
+			enabled = false;
 		if (_carriedLantern != null && IsInstanceValid(_carriedLantern))
 			_carriedLantern.SetLightEnabled(enabled);
 	}

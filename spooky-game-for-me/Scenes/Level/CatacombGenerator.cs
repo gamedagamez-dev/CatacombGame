@@ -221,6 +221,7 @@ public partial class CatacombGenerator : Node3D
 			_tilesRoot.QueueFree();
 		}
 
+		NpcFactionCoordinator.ClearAll();
 		_pendingProps.Clear();
 		_pendingPropPhysicsFrames = 0;
 		_tilesRoot = new Node3D { Name = "GeneratedTiles" };
@@ -397,6 +398,14 @@ public partial class CatacombGenerator : Node3D
 
 		BuildWalkableGraph(cells, landmarkEntrances);
 
+		// Shuffle the 3 factions so multi-landmark maps get varied faction presence
+		NpcFaction[] factionOrder = { NpcFaction.Cultist, NpcFaction.Cataphile, NpcFaction.Police };
+		for (int i = factionOrder.Length - 1; i > 0; i--)
+		{
+			int j = rng.RandiRange(0, i);
+			(factionOrder[i], factionOrder[j]) = (factionOrder[j], factionOrder[i]);
+		}
+
 		int bigRoomCount = 0;
 		int survivalRoomCount = 0;
 		foreach (var lm in _placedLandmarks)
@@ -416,9 +425,16 @@ public partial class CatacombGenerator : Node3D
 				lm.Pivot = SpawnLandmark(BigLandmarkRoomPiece, prefix, lm.Origin, lm.RotSteps);
 				if (SpawnLandmarkNpc && (SurvivalNpcScene != null || LandmarkNpcScene != null))
 				{
-					SpawnLandmarkNpcEntity(lm.Origin, rng, bigRoomCount);
+					NpcFaction assignedFaction = factionOrder[(bigRoomCount - 1) % factionOrder.Length];
+					SpawnLandmarkNpcEntity(lm.Origin, rng, bigRoomCount, assignedFaction);
 				}
 			}
+		}
+
+		// Spawn a roaming Cataphile group in a distant corridor so Cataphile squads can encounter each other
+		if (SpawnLandmarkNpc && (SurvivalNpcScene != null || LandmarkNpcScene != null) && cells.Count >= 18)
+		{
+			SpawnRoamingCataphileGroup(cells, rng);
 		}
 
 		GD.Print($"[CatacombGenerator] Generated {cells.Count} corridor tiles ({_crawlspaceCells.Count} crawlspaces)" +
@@ -1576,34 +1592,100 @@ public partial class CatacombGenerator : Node3D
 		_walkableGraph[se] = DirMask.West | DirMask.North;
 	}
 
-	private void SpawnLandmarkNpcEntity(Vector2I landmarkOrigin, RandomNumberGenerator rng, int index = 1)
+	private void SpawnLandmarkNpcEntity(Vector2I landmarkOrigin, RandomNumberGenerator rng, int index = 1, NpcFaction faction = NpcFaction.None)
 	{
 		PackedScene sceneToSpawn = SurvivalNpcScene ?? LandmarkNpcScene;
 		if (sceneToSpawn == null)
 			return;
 
-		Node3D npc = sceneToSpawn.Instantiate<Node3D>();
-		string baseName = npc is SurvivalInvestigator ? "LandmarkSurvivalInvestigator" : "LandmarkNoiseInvestigator";
-		npc.Name = index == 1 ? baseName : $"{baseName}_{index}";
-		Vector3 homePos = GetLandmarkCenterWorld(landmarkOrigin) + new Vector3(0.0f, 0.1f, 0.0f);
-		npc.Position = homePos - GlobalPosition;
-
-		NoiseInvestigator.NpcArchetype[] archetypes =
+		if (faction == NpcFaction.None)
 		{
-			NoiseInvestigator.NpcArchetype.Stalker,
-			NoiseInvestigator.NpcArchetype.Scavenger,
-			NoiseInvestigator.NpcArchetype.Timid,
-			NoiseInvestigator.NpcArchetype.Hunter
-		};
-
-		if (npc is NoiseInvestigator investigator)
-		{
-			// Set EnemyType before AddChild so _Ready() initializes Fear for the rolled archetype
-			investigator.EnemyType = archetypes[rng.RandiRange(0, archetypes.Length - 1)];
-			investigator.Initialize(this, homePos);
+			NpcFaction[] factions = { NpcFaction.Cultist, NpcFaction.Cataphile, NpcFaction.Police };
+			faction = factions[rng.RandiRange(0, factions.Length - 1)];
 		}
 
-		_tilesRoot.AddChild(npc);
+		Vector3 homePos = GetLandmarkCenterWorld(landmarkOrigin) + new Vector3(0.0f, 0.1f, 0.0f);
+		int squadSize = faction switch
+		{
+			NpcFaction.Cultist => rng.RandiRange(2, 3),
+			NpcFaction.Cataphile => rng.RandiRange(2, 3),
+			NpcFaction.Police => 2,
+			_ => 1
+		};
+
+		SpawnFactionSquad(sceneToSpawn, faction, homePos, squadSize, rng, $"Landmark_{index}_{faction}");
+	}
+
+	private void SpawnRoamingCataphileGroup(Dictionary<Vector2I, DirMask> cells, RandomNumberGenerator rng)
+	{
+		PackedScene sceneToSpawn = SurvivalNpcScene ?? LandmarkNpcScene;
+		if (sceneToSpawn == null)
+			return;
+
+		Vector3 spawnWorld = GlobalPosition + GridToWorld(SpawnCell);
+		var candidates = new List<Vector2I>();
+		foreach (var kvp in cells)
+		{
+			Vector2I cell = kvp.Key;
+			if (cell == SpawnCell || _crawlspaceCells.Contains(cell))
+				continue;
+			if (CountBits(kvp.Value) < 2)
+				continue;
+
+			Vector3 cellWorld = GlobalPosition + GridToWorld(cell);
+			if (cellWorld.DistanceTo(spawnWorld) >= TileSize * 3.0f)
+			{
+				candidates.Add(cell);
+			}
+		}
+
+		if (candidates.Count == 0)
+			return;
+
+		Vector2I chosenCell = candidates[rng.RandiRange(0, candidates.Count - 1)];
+		Vector3 homePos = GlobalPosition + GridToWorld(chosenCell) + new Vector3(0.0f, 0.1f, 0.0f);
+		SpawnFactionSquad(sceneToSpawn, NpcFaction.Cataphile, homePos, squadSize: 2, rng, "Roaming_Cataphile");
+	}
+
+	private void SpawnFactionSquad(PackedScene sceneToSpawn, NpcFaction faction, Vector3 homePos, int squadSize, RandomNumberGenerator rng, string namePrefix)
+	{
+		NpcSquad squad = NpcFactionCoordinator.CreateSquad(faction, homePos);
+		NoiseInvestigator.NpcArchetype[] archetypes = faction switch
+		{
+			NpcFaction.Cultist => new[] { NoiseInvestigator.NpcArchetype.Stalker, NoiseInvestigator.NpcArchetype.Hunter },
+			NpcFaction.Cataphile => new[] { NoiseInvestigator.NpcArchetype.Scavenger, NoiseInvestigator.NpcArchetype.Timid },
+			NpcFaction.Police => new[] { NoiseInvestigator.NpcArchetype.Hunter },
+			_ => new[]
+			{
+				NoiseInvestigator.NpcArchetype.Stalker,
+				NoiseInvestigator.NpcArchetype.Scavenger,
+				NoiseInvestigator.NpcArchetype.Timid,
+				NoiseInvestigator.NpcArchetype.Hunter
+			}
+		};
+
+		float spawnRadius = squadSize > 1 ? 0.85f : 0.0f;
+		for (int i = 0; i < squadSize; i++)
+		{
+			Node3D npc = sceneToSpawn.Instantiate<Node3D>();
+			npc.Name = $"{namePrefix}_{i + 1}";
+
+			float angle = (Mathf.Tau / Mathf.Max(1, squadSize)) * i;
+			Vector3 memberOffset = new Vector3(Mathf.Cos(angle) * spawnRadius, 0.0f, Mathf.Sin(angle) * spawnRadius);
+			Vector3 memberPos = homePos + memberOffset;
+			npc.Position = memberPos - GlobalPosition;
+
+			if (npc is NoiseInvestigator investigator)
+			{
+				// Set Faction, SquadId, and EnemyType before AddChild so _Ready() initializes profiles & squad registration
+				investigator.Faction = faction;
+				investigator.SquadId = squad.SquadId;
+				investigator.EnemyType = archetypes[rng.RandiRange(0, archetypes.Length - 1)];
+				investigator.Initialize(this, homePos);
+			}
+
+			_tilesRoot.AddChild(npc);
+		}
 	}
 
 	// Picks a random walkable tile in the catacombs for AI patrol and scavenging routes.

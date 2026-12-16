@@ -1,6 +1,6 @@
-[gd_scene format=3]
+[gd_scene format=3 uid="uid://pr3rml4j6i0x"]
 
-[ext_resource type="Script" path="res://Scenes/Entity/NPC/SurvivalInvestigator.cs" id="1_survival_npc"]
+[ext_resource type="Script" uid="uid://dd1m0gicr01i5" path="res://Scenes/Entity/NPC/SurvivalInvestigator.cs" id="1_survival_npc"]
 
 [sub_resource type="CapsuleShape3D" id="CapsuleShape3D_npc"]
 radius = 0.26
@@ -10,58 +10,37 @@ height = 1.85
 albedo_color = Color(0.14, 0.16, 0.13, 1)
 roughness = 0.9
 
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_head"]
-albedo_color = Color(0.60, 0.57, 0.52, 1)
-roughness = 0.85
-
-[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_eye"]
-albedo_color = Color(0.95, 0.72, 0.28, 1)
-emission_enabled = true
-emission = Color(0.95, 0.62, 0.20, 1)
-emission_energy_multiplier = 2.2
-
 [sub_resource type="CapsuleMesh" id="CapsuleMesh_torso"]
 radius = 0.26
 height = 1.4
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_head"]
+albedo_color = Color(0.6, 0.57, 0.52, 1)
+roughness = 0.85
 
 [sub_resource type="SphereMesh" id="SphereMesh_head"]
 radius = 0.17
 height = 0.36
 
-[sub_resource type="SphereMesh" id="SphereMesh_eye"]
-radius = 0.024
-height = 0.048
-
-[node name="SurvivalInvestigator" type="CharacterBody3D"]
+[node name="SurvivalInvestigator" type="CharacterBody3D" unique_id=1322763675]
 collision_layer = 4
-collision_mask = 1
 script = ExtResource("1_survival_npc")
 
-[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+[node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=830475697]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.925, 0)
 shape = SubResource("CapsuleShape3D_npc")
 
-[node name="TorsoMesh" type="MeshInstance3D" parent="."]
+[node name="TorsoMesh" type="MeshInstance3D" parent="." unique_id=1626350148]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.72, 0)
 material_override = SubResource("StandardMaterial3D_body")
 mesh = SubResource("CapsuleMesh_torso")
 
-[node name="Head" type="Node3D" parent="."]
+[node name="Head" type="Node3D" parent="." unique_id=111879581]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.56, 0)
 
-[node name="HeadMesh" type="MeshInstance3D" parent="Head"]
+[node name="HeadMesh" type="MeshInstance3D" parent="Head" unique_id=1282749922]
 material_override = SubResource("StandardMaterial3D_head")
 mesh = SubResource("SphereMesh_head")
 
-[node name="LeftEye" type="MeshInstance3D" parent="Head"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.055, 0.02, -0.145)
-material_override = SubResource("StandardMaterial3D_eye")
-mesh = SubResource("SphereMesh_eye")
-
-[node name="RightEye" type="MeshInstance3D" parent="Head"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.055, 0.02, -0.145)
-material_override = SubResource("StandardMaterial3D_eye")
-mesh = SubResource("SphereMesh_eye")
-
-[node name="LanternHandAnchor" type="Node3D" parent="."]
+[node name="LanternHandAnchor" type="Node3D" parent="." unique_id=889977088]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.34, 1.18, -0.34)
