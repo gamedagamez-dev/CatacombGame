@@ -46,6 +46,21 @@ public partial class CatacombGenerator : Node3D
 		}
 	}
 
+	private sealed class PlacedLandmark
+	{
+		public readonly Vector2I Origin;
+		public readonly int RotSteps;
+		public readonly bool IsSurvivalRoom;
+		public Node3D Pivot;
+
+		public PlacedLandmark(Vector2I origin, int rotSteps, bool isSurvivalRoom)
+		{
+			Origin = origin;
+			RotSteps = rotSteps;
+			IsSurvivalRoom = isSurvivalRoom;
+		}
+	}
+
 	private static readonly (Vector2I Offset, DirMask Dir, DirMask Opposite)[] Directions =
 	{
 		(new Vector2I(0, -1), DirMask.North, DirMask.South),
@@ -71,6 +86,8 @@ public partial class CatacombGenerator : Node3D
 	[Export] public PackedScene BigLandmarkRoomPiece;
 	[Export] public bool SpawnSurvivalLandmarkRoom = true;
 	[Export] public PackedScene BigLandmarkSurvivalRoomPiece;
+	[Export] public int ExtraLandmarkTileIntervalMin = 80;
+	[Export] public int ExtraLandmarkTileIntervalMax = 120;
 	[Export] public bool SpawnLandmarkNpc = true;
 	[Export] public bool UseSurvivalNpc = true;
 	[Export] public PackedScene LandmarkNpcScene;
@@ -131,12 +148,14 @@ public partial class CatacombGenerator : Node3D
 	public bool HasLandmark { get; private set; }
 	public Vector2I SurvivalLandmarkOrigin { get; private set; }
 	public bool HasSurvivalLandmark { get; private set; }
+	public int TotalLandmarkCount => _placedLandmarks.Count;
 	public int ActiveSeed { get; private set; }
 
 	private Node3D _tilesRoot;
 	private StandardMaterial3D _plugMaterial;
 	private readonly List<PieceEntry> _oneWayDeadends = new();
 	private readonly List<PieceEntry> _cornerBlockedVariants = new();
+	private readonly List<PlacedLandmark> _placedLandmarks = new();
 	// Full walkable cell graph (corridors + 2x2 landmark interiors) used by NPCs for corridor pathfinding
 	private readonly Dictionary<Vector2I, DirMask> _walkableGraph = new();
 	// Low-ceiling crawlspace tiles so standing NPCs route around them when a full-height path exists
@@ -179,31 +198,63 @@ public partial class CatacombGenerator : Node3D
 		var cells = new Dictionary<Vector2I, DirMask>();
 		var reservedCells = new HashSet<Vector2I>();
 		var landmarkEntrances = new List<LandmarkEntrance>();
+		_placedLandmarks.Clear();
 		_crawlspaceCells.Clear();
 
 		SpawnCell = new Vector2I(width / 2, height / 2);
 		HasLandmark = false;
 		HasSurvivalLandmark = false;
-		int landmarkRotSteps = 0;
-		int survivalRotSteps = 0;
 
-		// 1. Reserve 2x2 footprints for the Big Landmark Room and Survival Room before carving corridors
-		if (SpawnBigLandmarkRoom && BigLandmarkRoomPiece != null && TryPickLandmarkPlacement(width, height, reservedCells, rng, out Vector2I origin, out int rotSteps))
+		bool canSpawnBig = SpawnBigLandmarkRoom && BigLandmarkRoomPiece != null;
+		bool canSpawnSurvival = SpawnSurvivalLandmarkRoom && BigLandmarkSurvivalRoomPiece != null;
+
+		// 1. Reserve 2x2 footprints for the base Big Landmark Room, Survival Room, and extra landmarks
+		if (canSpawnBig && TryPickLandmarkPlacement(width, height, reservedCells, rng, out Vector2I origin, out int rotSteps))
 		{
 			HasLandmark = true;
 			LandmarkOrigin = origin;
-			landmarkRotSteps = rotSteps;
+			_placedLandmarks.Add(new PlacedLandmark(origin, rotSteps, isSurvivalRoom: false));
 			Reserve2x2Cells(origin, reservedCells);
 			landmarkEntrances.AddRange(GetBigLandmarkEntrances(origin, rotSteps));
 		}
 
-		if (SpawnSurvivalLandmarkRoom && BigLandmarkSurvivalRoomPiece != null && TryPickLandmarkPlacement(width, height, reservedCells, rng, out Vector2I survivalOrigin, out int survRotSteps))
+		if (canSpawnSurvival && TryPickLandmarkPlacement(width, height, reservedCells, rng, out Vector2I survivalOrigin, out int survRotSteps))
 		{
 			HasSurvivalLandmark = true;
 			SurvivalLandmarkOrigin = survivalOrigin;
-			survivalRotSteps = survRotSteps;
+			_placedLandmarks.Add(new PlacedLandmark(survivalOrigin, survRotSteps, isSurvivalRoom: true));
 			Reserve2x2Cells(survivalOrigin, reservedCells);
 			landmarkEntrances.AddRange(GetBigLandmarkEntrances(survivalOrigin, survRotSteps));
+		}
+
+		// Add an extra landmark for every 80-120 tiles in the generated map
+		if (canSpawnBig || canSpawnSurvival)
+		{
+			int minInterval = Mathf.Max(1, ExtraLandmarkTileIntervalMin);
+			int maxInterval = Mathf.Max(minInterval, ExtraLandmarkTileIntervalMax);
+			int nextThreshold = rng.RandiRange(minInterval, maxInterval);
+			while (targetCells >= nextThreshold)
+			{
+				if (!TryPickLandmarkPlacement(width, height, reservedCells, rng, out Vector2I extraOrigin, out int extraRotSteps))
+					break;
+
+				bool isSurvival = canSpawnSurvival && (!canSpawnBig || rng.Randf() < 0.5f);
+				_placedLandmarks.Add(new PlacedLandmark(extraOrigin, extraRotSteps, isSurvival));
+				if (isSurvival && !HasSurvivalLandmark)
+				{
+					HasSurvivalLandmark = true;
+					SurvivalLandmarkOrigin = extraOrigin;
+				}
+				else if (!isSurvival && !HasLandmark)
+				{
+					HasLandmark = true;
+					LandmarkOrigin = extraOrigin;
+				}
+
+				Reserve2x2Cells(extraOrigin, reservedCells);
+				landmarkEntrances.AddRange(GetBigLandmarkEntrances(extraOrigin, extraRotSteps));
+				nextThreshold += rng.RandiRange(minInterval, maxInterval);
+			}
 		}
 
 		cells[SpawnCell] = DirMask.None;
@@ -291,7 +342,7 @@ public partial class CatacombGenerator : Node3D
 			}
 		}
 
-		// 5. Spawn the actual 3D modular GLB meshes for every cell and both landmarks
+		// 5. Spawn the actual 3D modular GLB meshes for every cell and all placed landmarks
 		foreach (var kvp in cells)
 		{
 			SpawnTile(kvp.Key, kvp.Value, rng);
@@ -299,26 +350,33 @@ public partial class CatacombGenerator : Node3D
 
 		BuildWalkableGraph(cells, landmarkEntrances);
 
-		if (HasLandmark)
+		int bigRoomCount = 0;
+		int survivalRoomCount = 0;
+		foreach (var lm in _placedLandmarks)
 		{
-			SpawnLandmark(BigLandmarkRoomPiece, "Landmark_BigRoom", LandmarkOrigin, landmarkRotSteps);
-			if (SpawnLandmarkNpc && (SurvivalNpcScene != null || LandmarkNpcScene != null))
+			if (lm.IsSurvivalRoom)
 			{
-				SpawnLandmarkNpcEntity();
+				survivalRoomCount++;
+				string prefix = survivalRoomCount == 1 ? "Landmark_SurvivalRoom" : $"Landmark_SurvivalRoom_{survivalRoomCount}";
+				lm.Pivot = SpawnLandmark(BigLandmarkSurvivalRoomPiece, prefix, lm.Origin, lm.RotSteps);
+				AttachSurvivalRoomBed(lm.Pivot);
+				SpawnSurvivalRoomConsumables(lm.Pivot, survivalRoomCount);
+			}
+			else
+			{
+				bigRoomCount++;
+				string prefix = bigRoomCount == 1 ? "Landmark_BigRoom" : $"Landmark_BigRoom_{bigRoomCount}";
+				lm.Pivot = SpawnLandmark(BigLandmarkRoomPiece, prefix, lm.Origin, lm.RotSteps);
+				if (SpawnLandmarkNpc && (SurvivalNpcScene != null || LandmarkNpcScene != null))
+				{
+					SpawnLandmarkNpcEntity(lm.Origin, bigRoomCount);
+				}
 			}
 		}
 
-		Node3D survivalPivot = null;
-		if (HasSurvivalLandmark)
-		{
-			survivalPivot = SpawnLandmark(BigLandmarkSurvivalRoomPiece, "Landmark_SurvivalRoom", SurvivalLandmarkOrigin, survivalRotSteps);
-			AttachSurvivalRoomBed(survivalPivot);
-			SpawnSurvivalRoomConsumables(survivalPivot);
-		}
-
 		GD.Print($"[CatacombGenerator] Generated {cells.Count} corridor tiles ({_crawlspaceCells.Count} crawlspaces)" +
-			(HasLandmark ? $" + 2x2 BigLandmarkRoom at {LandmarkOrigin} (rot {landmarkRotSteps * 90} deg)" : "") +
-			(HasSurvivalLandmark ? $" + 2x2 SurvivalRoom at {SurvivalLandmarkOrigin} (rot {survivalRotSteps * 90} deg)" : "") +
+			(bigRoomCount > 0 ? $" + {bigRoomCount}x BigLandmarkRoom" : "") +
+			(survivalRoomCount > 0 ? $" + {survivalRoomCount}x SurvivalRoom" : "") +
 			$" with seed {ActiveSeed}.");
 
 		// 6. Drop starter items on the floor in the spawn room and scatter world props/supplies
@@ -344,7 +402,7 @@ public partial class CatacombGenerator : Node3D
 		}
 		if (BatteryScene != null || OilCanisterScene != null)
 		{
-			SpawnWorldFuelSupplies(cells, rng, survivalPivot);
+			SpawnWorldFuelSupplies(cells, rng);
 		}
 		if (KnifeScene != null && (DeadendKnifeChance > 0.0f || LandmarkKnifeChance > 0.0f))
 		{
@@ -382,8 +440,8 @@ public partial class CatacombGenerator : Node3D
 		}
 	}
 
-	// Keeps a 1-cell border around the grid edges so the landmark's exterior doors always have room to connect,
-	// and avoids overlapping SpawnCell or any previously reserved 2x2 landmark footprint.
+	// Keeps a 1-cell border around the grid edges and a 1-cell corridor buffer between landmarks
+	// so exterior doors always have room to connect, while avoiding SpawnCell overlap.
 	private bool TryPickLandmarkPlacement(int width, int height, HashSet<Vector2I> reservedCells, RandomNumberGenerator rng, out Vector2I chosenOrigin, out int chosenRotSteps)
 	{
 		var validOrigins = new List<Vector2I>();
@@ -392,12 +450,13 @@ public partial class CatacombGenerator : Node3D
 			for (int y = 1; y <= height - 3; y++)
 			{
 				bool overlaps = false;
-				for (int dx = 0; dx < 2 && !overlaps; dx++)
+				for (int dx = -1; dx <= 2 && !overlaps; dx++)
 				{
-					for (int dy = 0; dy < 2; dy++)
+					for (int dy = -1; dy <= 2; dy++)
 					{
 						Vector2I c = new Vector2I(x + dx, y + dy);
-						if (c == SpawnCell || reservedCells.Contains(c))
+						bool insideFootprint = dx >= 0 && dx < 2 && dy >= 0 && dy < 2;
+						if ((insideFootprint && c == SpawnCell) || reservedCells.Contains(c))
 						{
 							overlaps = true;
 							break;
@@ -787,10 +846,13 @@ public partial class CatacombGenerator : Node3D
 			}
 		}
 
-		// Drop a couple cans around the perimeter of the 2x2 landmark room, well clear of the NPC center
-		if (HasLandmark)
+		// Drop a couple cans around the perimeter of each 2x2 big landmark room, well clear of the NPC center
+		foreach (var lm in _placedLandmarks)
 		{
-			Vector3 landmarkLocalCenter = GridToWorld(LandmarkOrigin) + new Vector3(TileSize * 0.5f, 0.0f, TileSize * 0.5f);
+			if (lm.IsSurvivalRoom)
+				continue;
+
+			Vector3 landmarkLocalCenter = GridToWorld(lm.Origin) + new Vector3(TileSize * 0.5f, 0.0f, TileSize * 0.5f);
 			int landmarkCans = rng.RandiRange(2, 3);
 			for (int i = 0; i < landmarkCans; i++)
 			{
@@ -864,18 +926,19 @@ public partial class CatacombGenerator : Node3D
 
 	// Places guaranteed food + water on top of the shelf/bed inside CatacombsBigLandmarkSurvivalroom.glb.
 	// In pivot-local space the shelf top surface spans x=1.00..3.12, y=0.56, z=2.12..3.12.
-	private void SpawnSurvivalRoomConsumables(Node3D survivalPivot)
+	private void SpawnSurvivalRoomConsumables(Node3D survivalPivot, int roomIndex = 1)
 	{
 		if (survivalPivot == null)
 			return;
 
+		string namePrefix = roomIndex == 1 ? "SurvivalRoom" : $"SurvivalRoom_{roomIndex}";
 		Transform3D pivotXform = survivalPivot.Transform;
 		float yaw = survivalPivot.Rotation.Y;
 
 		if (FoodConsumableScene != null)
 		{
 			Node3D food = FoodConsumableScene.Instantiate<Node3D>();
-			food.Name = "SurvivalRoom_FoodRation";
+			food.Name = $"{namePrefix}_FoodRation";
 			food.Position = pivotXform * new Vector3(1.78f, 0.62f, 2.58f);
 			food.Rotation = new Vector3(0.0f, yaw + Mathf.DegToRad(12.0f), 0.0f);
 			_tilesRoot.AddChild(food);
@@ -884,7 +947,7 @@ public partial class CatacombGenerator : Node3D
 		if (WaterConsumableScene != null)
 		{
 			Node3D water = WaterConsumableScene.Instantiate<Node3D>();
-			water.Name = "SurvivalRoom_WaterBottle";
+			water.Name = $"{namePrefix}_WaterBottle";
 			water.Position = pivotXform * new Vector3(2.26f, 0.68f, 2.60f);
 			water.Rotation = new Vector3(0.0f, yaw - Mathf.DegToRad(20.0f), 0.0f);
 			_tilesRoot.AddChild(water);
@@ -894,7 +957,7 @@ public partial class CatacombGenerator : Node3D
 		if (BandageScene != null)
 		{
 			Node3D bandage = BandageScene.Instantiate<Node3D>();
-			bandage.Name = "SurvivalRoom_Bandage";
+			bandage.Name = $"{namePrefix}_Bandage";
 			bandage.Position = pivotXform * new Vector3(2.58f, 0.62f, 2.74f);
 			bandage.Rotation = new Vector3(0.0f, yaw + Mathf.DegToRad(26.0f), 0.0f);
 			_tilesRoot.AddChild(bandage);
@@ -904,7 +967,7 @@ public partial class CatacombGenerator : Node3D
 		if (OilLanternScene != null)
 		{
 			Node3D lantern = OilLanternScene.Instantiate<Node3D>();
-			lantern.Name = "SurvivalRoom_OilLantern";
+			lantern.Name = $"{namePrefix}_OilLantern";
 			lantern.Position = pivotXform * new Vector3(1.36f, 0.70f, 2.54f);
 			lantern.Rotation = new Vector3(0.0f, yaw + Mathf.DegToRad(18.0f), 0.0f);
 			_tilesRoot.AddChild(lantern);
@@ -913,7 +976,7 @@ public partial class CatacombGenerator : Node3D
 
 	// Spawns single-use batteries (very rare in deadends, more common in landmarks) and
 	// 3-use oil canisters (even rarer in both deadends and landmarks).
-	private void SpawnWorldFuelSupplies(Dictionary<Vector2I, DirMask> cells, RandomNumberGenerator rng, Node3D survivalPivot)
+	private void SpawnWorldFuelSupplies(Dictionary<Vector2I, DirMask> cells, RandomNumberGenerator rng)
 	{
 		int batteryCount = 0;
 		int canisterCount = 0;
@@ -947,52 +1010,53 @@ public partial class CatacombGenerator : Node3D
 			}
 		}
 
-		// 2. Big Landmark Room: higher chance for a battery, rarer chance for an oil canister
-		if (HasLandmark)
+		// 2. Placed landmark rooms: higher chance for a battery, rarer chance for an oil canister
+		foreach (var lm in _placedLandmarks)
 		{
-			Vector3 landmarkCenter = GridToWorld(LandmarkOrigin) + new Vector3(TileSize * 0.5f, 0.0f, TileSize * 0.5f);
-			if (BatteryScene != null && rng.Randf() < LandmarkBatteryChance)
+			if (!lm.IsSurvivalRoom)
 			{
-				float angle = rng.RandfRange(0.0f, Mathf.Tau);
-				float radius = rng.RandfRange(1.2f, 1.95f);
-				Node3D battery = BatteryScene.Instantiate<Node3D>();
-				battery.Name = $"LandmarkBattery_{++batteryCount}";
-				battery.Position = landmarkCenter + new Vector3(Mathf.Cos(angle) * radius, 0.05f, Mathf.Sin(angle) * radius);
-				battery.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), Mathf.DegToRad(90.0f));
-				_tilesRoot.AddChild(battery);
+				Vector3 landmarkCenter = GridToWorld(lm.Origin) + new Vector3(TileSize * 0.5f, 0.0f, TileSize * 0.5f);
+				if (BatteryScene != null && rng.Randf() < LandmarkBatteryChance)
+				{
+					float angle = rng.RandfRange(0.0f, Mathf.Tau);
+					float radius = rng.RandfRange(1.2f, 1.95f);
+					Node3D battery = BatteryScene.Instantiate<Node3D>();
+					battery.Name = $"LandmarkBattery_{++batteryCount}";
+					battery.Position = landmarkCenter + new Vector3(Mathf.Cos(angle) * radius, 0.05f, Mathf.Sin(angle) * radius);
+					battery.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), Mathf.DegToRad(90.0f));
+					_tilesRoot.AddChild(battery);
+				}
+				if (OilCanisterScene != null && rng.Randf() < LandmarkOilCanisterChance)
+				{
+					float angle = rng.RandfRange(0.0f, Mathf.Tau);
+					float radius = rng.RandfRange(1.35f, 2.0f);
+					Node3D canister = OilCanisterScene.Instantiate<Node3D>();
+					canister.Name = $"LandmarkOilCanister_{++canisterCount}";
+					canister.Position = landmarkCenter + new Vector3(Mathf.Cos(angle) * radius, 0.12f, Mathf.Sin(angle) * radius);
+					canister.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), 0.0f);
+					_tilesRoot.AddChild(canister);
+				}
 			}
-			if (OilCanisterScene != null && rng.Randf() < LandmarkOilCanisterChance)
+			else if (lm.Pivot != null)
 			{
-				float angle = rng.RandfRange(0.0f, Mathf.Tau);
-				float radius = rng.RandfRange(1.35f, 2.0f);
-				Node3D canister = OilCanisterScene.Instantiate<Node3D>();
-				canister.Name = $"LandmarkOilCanister_{++canisterCount}";
-				canister.Position = landmarkCenter + new Vector3(Mathf.Cos(angle) * radius, 0.12f, Mathf.Sin(angle) * radius);
-				canister.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), 0.0f);
-				_tilesRoot.AddChild(canister);
-			}
-		}
-
-		// 3. Survival Landmark Room: chance for a spare battery and/or oil canister near the shelf
-		if (HasSurvivalLandmark && survivalPivot != null)
-		{
-			Transform3D pivotXform = survivalPivot.Transform;
-			float yaw = survivalPivot.Rotation.Y;
-			if (BatteryScene != null && rng.Randf() < LandmarkBatteryChance)
-			{
-				Node3D battery = BatteryScene.Instantiate<Node3D>();
-				battery.Name = $"SurvivalRoomBattery_{++batteryCount}";
-				battery.Position = pivotXform * new Vector3(2.68f, 0.62f, 2.48f);
-				battery.Rotation = new Vector3(0.0f, yaw + Mathf.DegToRad(35.0f), Mathf.DegToRad(90.0f));
-				_tilesRoot.AddChild(battery);
-			}
-			if (OilCanisterScene != null && rng.Randf() < LandmarkOilCanisterChance)
-			{
-				Node3D canister = OilCanisterScene.Instantiate<Node3D>();
-				canister.Name = $"SurvivalRoomOilCanister_{++canisterCount}";
-				canister.Position = pivotXform * new Vector3(2.82f, 0.12f, 1.82f);
-				canister.Rotation = new Vector3(0.0f, yaw - Mathf.DegToRad(15.0f), 0.0f);
-				_tilesRoot.AddChild(canister);
+				Transform3D pivotXform = lm.Pivot.Transform;
+				float yaw = lm.Pivot.Rotation.Y;
+				if (BatteryScene != null && rng.Randf() < LandmarkBatteryChance)
+				{
+					Node3D battery = BatteryScene.Instantiate<Node3D>();
+					battery.Name = $"SurvivalRoomBattery_{++batteryCount}";
+					battery.Position = pivotXform * new Vector3(2.68f, 0.62f, 2.48f);
+					battery.Rotation = new Vector3(0.0f, yaw + Mathf.DegToRad(35.0f), Mathf.DegToRad(90.0f));
+					_tilesRoot.AddChild(battery);
+				}
+				if (OilCanisterScene != null && rng.Randf() < LandmarkOilCanisterChance)
+				{
+					Node3D canister = OilCanisterScene.Instantiate<Node3D>();
+					canister.Name = $"SurvivalRoomOilCanister_{++canisterCount}";
+					canister.Position = pivotXform * new Vector3(2.82f, 0.12f, 1.82f);
+					canister.Rotation = new Vector3(0.0f, yaw - Mathf.DegToRad(15.0f), 0.0f);
+					_tilesRoot.AddChild(canister);
+				}
 			}
 		}
 	}
@@ -1022,20 +1086,18 @@ public partial class CatacombGenerator : Node3D
 		}
 
 		// 2. Landmark rooms: still super rare, never guaranteed
-		if (LandmarkKnifeChance > 0.0f && HasLandmark && rng.Randf() < LandmarkKnifeChance)
+		if (LandmarkKnifeChance > 0.0f)
 		{
-			Vector3 landmarkCenter = GridToWorld(LandmarkOrigin) + new Vector3(TileSize * 0.5f, 0.0f, TileSize * 0.5f);
-			float angle = rng.RandfRange(0.0f, Mathf.Tau);
-			float radius = rng.RandfRange(1.25f, 1.95f);
-			SpawnLooseKnife(landmarkCenter + new Vector3(Mathf.Cos(angle) * radius, 0.04f, Mathf.Sin(angle) * radius), rng, ++spawnedCount);
-		}
+			foreach (var lm in _placedLandmarks)
+			{
+				if (rng.Randf() >= LandmarkKnifeChance)
+					continue;
 
-		if (LandmarkKnifeChance > 0.0f && HasSurvivalLandmark && rng.Randf() < LandmarkKnifeChance)
-		{
-			Vector3 survivalCenter = GridToWorld(SurvivalLandmarkOrigin) + new Vector3(TileSize * 0.5f, 0.0f, TileSize * 0.5f);
-			float angle = rng.RandfRange(0.0f, Mathf.Tau);
-			float radius = rng.RandfRange(1.1f, 1.85f);
-			SpawnLooseKnife(survivalCenter + new Vector3(Mathf.Cos(angle) * radius, 0.04f, Mathf.Sin(angle) * radius), rng, ++spawnedCount);
+				Vector3 landmarkCenter = GridToWorld(lm.Origin) + new Vector3(TileSize * 0.5f, 0.0f, TileSize * 0.5f);
+				float angle = rng.RandfRange(0.0f, Mathf.Tau);
+				float radius = lm.IsSurvivalRoom ? rng.RandfRange(1.1f, 1.85f) : rng.RandfRange(1.25f, 1.95f);
+				SpawnLooseKnife(landmarkCenter + new Vector3(Mathf.Cos(angle) * radius, 0.04f, Mathf.Sin(angle) * radius), rng, ++spawnedCount);
+			}
 		}
 	}
 
@@ -1142,13 +1204,9 @@ public partial class CatacombGenerator : Node3D
 			_walkableGraph[kvp.Key] = kvp.Value;
 		}
 
-		if (HasLandmark)
+		foreach (var lm in _placedLandmarks)
 		{
-			Connect2x2LandmarkInterior(LandmarkOrigin);
-		}
-		if (HasSurvivalLandmark)
-		{
-			Connect2x2LandmarkInterior(SurvivalLandmarkOrigin);
+			Connect2x2LandmarkInterior(lm.Origin);
 		}
 
 		// Stitch every 2x2 landmark's exterior doorways into the corridor graph
@@ -1175,15 +1233,16 @@ public partial class CatacombGenerator : Node3D
 		_walkableGraph[se] = DirMask.West | DirMask.North;
 	}
 
-	private void SpawnLandmarkNpcEntity()
+	private void SpawnLandmarkNpcEntity(Vector2I landmarkOrigin, int index = 1)
 	{
 		PackedScene sceneToSpawn = (UseSurvivalNpc && SurvivalNpcScene != null) ? SurvivalNpcScene : LandmarkNpcScene;
 		if (sceneToSpawn == null)
 			return;
 
 		Node3D npc = sceneToSpawn.Instantiate<Node3D>();
-		npc.Name = npc is SurvivalInvestigator ? "LandmarkSurvivalInvestigator" : "LandmarkNoiseInvestigator";
-		Vector3 homePos = GetLandmarkCenterWorld() + new Vector3(0.0f, 0.1f, 0.0f);
+		string baseName = npc is SurvivalInvestigator ? "LandmarkSurvivalInvestigator" : "LandmarkNoiseInvestigator";
+		npc.Name = index == 1 ? baseName : $"{baseName}_{index}";
+		Vector3 homePos = GetLandmarkCenterWorld(landmarkOrigin) + new Vector3(0.0f, 0.1f, 0.0f);
 		npc.Position = homePos - GlobalPosition;
 		_tilesRoot.AddChild(npc);
 
@@ -1270,7 +1329,12 @@ public partial class CatacombGenerator : Node3D
 
 	public Vector3 GetLandmarkCenterWorld()
 	{
-		return GlobalPosition + GridToWorld(LandmarkOrigin) + new Vector3(TileSize * 0.5f, 0.0f, TileSize * 0.5f);
+		return GetLandmarkCenterWorld(LandmarkOrigin);
+	}
+
+	public Vector3 GetLandmarkCenterWorld(Vector2I origin)
+	{
+		return GlobalPosition + GridToWorld(origin) + new Vector3(TileSize * 0.5f, 0.0f, TileSize * 0.5f);
 	}
 
 	public Vector2I WorldToGrid(Vector3 worldPos)

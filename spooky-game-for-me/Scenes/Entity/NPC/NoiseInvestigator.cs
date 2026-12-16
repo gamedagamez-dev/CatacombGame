@@ -112,9 +112,9 @@ public partial class NoiseInvestigator : CharacterBody3D
 	[Export] public float PostLosSearchPriorityDuration = 8.0f; // Commits to player's escape direction over sounds/lights
 
 	[ExportGroup("Movement")]
-	[Export] public float WalkSpeed = 2.05f;
-	[Export] public float AlertSpeed = 3.15f;
-	[Export] public float ChaseSpeed = 3.55f;
+	[Export] public float WalkSpeed = 3.6f;
+	[Export] public float AlertSpeed = 4.6f;
+	[Export] public float ChaseSpeed = 5.8f;
 	[Export] public float StopDistanceFromPlayer = 1.35f;
 	[Export] public float TurnSpeed = 6.5f;
 	[Export] public float WaypointReachRadius = 0.22f;      // Tight radius at intermediate turn waypoints so corners aren't cut
@@ -129,12 +129,12 @@ public partial class NoiseInvestigator : CharacterBody3D
 	[Export] public float CrouchHeight = 1.10f;
 	[Export] public float CrouchHeadY = 0.90f;
 	[Export] public float CrouchHandY = 0.68f;
-	[Export] public float CrouchSpeedMultiplier = 0.68f;
+	[Export] public float CrouchSpeed = 1.45f;
 	[Export] public float ProneHeight = 0.62f;
 	[Export] public float ProneRadius = 0.22f;
 	[Export] public float ProneHeadY = 0.42f;
 	[Export] public float ProneHandY = 0.36f;
-	[Export] public float ProneSpeedMultiplier = 0.46f;
+	[Export] public float ProneSpeed = 0.72f;
 	[Export] public float StanceLerpSpeed = 7.5f;
 
 	[ExportGroup("Carried Lantern")]
@@ -149,12 +149,16 @@ public partial class NoiseInvestigator : CharacterBody3D
 	[Export] public float MeleeDamage = 24.0f;
 	[Export] public float MeleeAttackRange = 1.65f;
 	[Export] public float MeleeAttackCooldown = 1.15f;
-	[Export] public float FleeSpeed = 3.80f;
+	[Export] public float FleeSpeed = 5.8f;
 	[Export(PropertyHint.Range, "0.0,1.0,0.02")] public float FearFleeThreshold = 0.55f;
 	[Export(PropertyHint.Range, "0.0,1.0,0.02")] public float FearAvoidInvestigateThreshold = 0.72f;
 	[Export] public float FearCalmDuration = 6.5f;
 	[Export] public float NpcThreatDetectRange = 9.0f;
 	[Export] public float FearTraumaDecayRate = 0.045f;
+	[Export] public float DesperationDetectRange = 3.2f;
+	[Export] public float DesperationCornerWallDist = 1.15f;
+	[Export] public float DesperationDuration = 3.2f;
+	[Export] public float DesperationCooldownScale = 0.78f;
 
 	[ExportGroup("Footstep Acoustics")]
 	[Export] public AudioStream FootstepSound;
@@ -169,6 +173,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 	public float Fear { get; protected set; }
 	public bool ShouldFleeFromThreats => Fear >= FearFleeThreshold;
 	public bool ShouldAvoidInvestigating => Fear >= FearAvoidInvestigateThreshold;
+	public bool IsDesperate => _desperationTimer > 0.0f;
 	public float DetectionLevel => _detectionLevel;
 	public float Awareness => ComputeEffectiveAwareness();
 	public float Alertness => _alertness;
@@ -235,6 +240,8 @@ public partial class NoiseInvestigator : CharacterBody3D
 	private float _fleeRepathTimer;
 	private Node3D _fleeThreat;
 	private Vector3 _lastThreatPos;
+	private float _desperationTimer;
+	private float _corneredAccum;
 
 	public void Initialize(CatacombGenerator generator, Vector3 homePosition)
 	{
@@ -679,7 +686,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 		{
 			Vector3 desiredDir = toTarget / dist;
 			Vector3 steeredDir = ComputeSteeredMoveDir(desiredDir);
-			float effectiveChaseSpeed = ChaseSpeed * GetStanceSpeedMultiplier();
+			float effectiveChaseSpeed = GetEffectiveMoveSpeed(ChaseSpeed);
 			vel.X = Mathf.Lerp(vel.X, steeredDir.X * effectiveChaseSpeed, 10.0f * dt);
 			vel.Z = Mathf.Lerp(vel.Z, steeredDir.Z * effectiveChaseSpeed, 10.0f * dt);
 
@@ -1481,7 +1488,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 		}
 	}
 
-	protected bool TryMeleeAttack(Node3D target)
+	protected bool TryMeleeAttack(Node3D target, bool desperate = false)
 	{
 		if (IsDead || _meleeCooldownTimer > 0.0f || _attackAnimTimer > 0.0f || target == null || !IsInstanceValid(target))
 			return false;
@@ -1490,9 +1497,10 @@ public partial class NoiseInvestigator : CharacterBody3D
 		_pendingAttackTarget = target;
 		_attackAnimTimer = 0.44f;
 		_attackStrikeApplied = false;
-		_meleeCooldownTimer = (knife != null && IsInstanceValid(knife))
+		float baseCooldown = (knife != null && IsInstanceValid(knife))
 			? Mathf.Max(MeleeAttackCooldown * 0.85f, knife.AttackCooldown)
 			: MeleeAttackCooldown;
+		_meleeCooldownTimer = desperate ? baseCooldown * DesperationCooldownScale : baseCooldown;
 		return true;
 	}
 
@@ -1570,6 +1578,8 @@ public partial class NoiseInvestigator : CharacterBody3D
 		_lastThreatPos = threat.GlobalPosition;
 		_fleeCalmTimer = FearCalmDuration;
 		_fleeRepathTimer = 1.25f;
+		_desperationTimer = 0.0f;
+		_corneredAccum = 0.0f;
 		_searchPoints.Clear();
 		_investigatingLightId = 0;
 		_isPostLosSearch = false;
@@ -1627,9 +1637,61 @@ public partial class NoiseInvestigator : CharacterBody3D
 			if (_fleeCalmTimer <= 0.0f || !ShouldFleeFromThreats)
 			{
 				_fleeThreat = null;
+				_desperationTimer = 0.0f;
+				_corneredAccum = 0.0f;
 				OnSearchComplete();
 				return;
 			}
+		}
+
+		// Desperation mechanic: if backed into a corner while fleeing from a close threat, snap and fight back
+		if (_desperationTimer > 0.0f)
+		{
+			_desperationTimer = Mathf.Max(0.0f, _desperationTimer - dt);
+			if (!threatValid || distToThreat > DesperationDetectRange + 1.2f)
+			{
+				_desperationTimer = 0.0f;
+				_corneredAccum = 0.0f;
+				if (threatStillClose)
+					PickFleeDestination();
+			}
+			else
+			{
+				UpdateDesperateFightBack(dt, ref vel, distToThreat);
+				if (_desperationTimer <= 0.0f)
+				{
+					if (distToThreat <= DesperationDetectRange && IsBackedIntoCorner(_lastThreatPos))
+					{
+						_desperationTimer = DesperationDuration * 0.65f;
+					}
+					else
+					{
+						PickFleeDestination();
+					}
+				}
+				CenterHead(dt);
+				return;
+			}
+		}
+		else if (threatValid && distToThreat <= DesperationDetectRange && IsBackedIntoCorner(_lastThreatPos))
+		{
+			_corneredAccum += dt;
+			if (_corneredAccum >= 0.35f || distToThreat <= MeleeAttackRange + 0.35f)
+			{
+				_desperationTimer = DesperationDuration;
+				_corneredAccum = 0.0f;
+				if (DebugPrintSenses)
+				{
+					GD.Print($"[{Name}] Backed into a corner! Fighting back in desperation.");
+				}
+				UpdateDesperateFightBack(dt, ref vel, distToThreat);
+				CenterHead(dt);
+				return;
+			}
+		}
+		else
+		{
+			_corneredAccum = Mathf.Max(0.0f, _corneredAccum - dt * 1.5f);
 		}
 
 		_fleeRepathTimer -= dt;
@@ -1646,6 +1708,85 @@ public partial class NoiseInvestigator : CharacterBody3D
 				PickFleeDestination();
 		});
 		CenterHead(dt);
+	}
+
+	private void UpdateDesperateFightBack(float dt, ref Vector3 vel, float distToThreat)
+	{
+		if (_fleeThreat == null || !IsInstanceValid(_fleeThreat))
+			return;
+
+		Vector3 toThreat = _lastThreatPos - GlobalPosition;
+		toThreat.Y = 0.0f;
+		float flatDist = toThreat.Length();
+		Vector3 faceDir = flatDist > 0.05f ? toThreat / flatDist : -GlobalTransform.Basis.Z;
+
+		float targetYaw = Mathf.Atan2(-faceDir.X, -faceDir.Z);
+		Rotation = new Vector3(0.0f, Mathf.LerpAngle(Rotation.Y, targetYaw, TurnSpeed * 1.6f * dt), 0.0f);
+
+		Vector3 targetAim = _lastThreatPos + Vector3.Up * (_fleeThreat is Player3d ? 0.35f : 1.0f);
+		if (distToThreat <= MeleeAttackRange && HasClearSightRay(GetEyePosition(), targetAim, _fleeThreat))
+		{
+			TryMeleeAttack(_fleeThreat, desperate: true);
+		}
+
+		if (flatDist > StopDistanceFromPlayer)
+		{
+			Vector3 steeredDir = ComputeSteeredMoveDir(faceDir);
+			float effectiveSpeed = GetEffectiveMoveSpeed(ChaseSpeed);
+			vel.X = Mathf.Lerp(vel.X, steeredDir.X * effectiveSpeed, 11.0f * dt);
+			vel.Z = Mathf.Lerp(vel.Z, steeredDir.Z * effectiveSpeed, 11.0f * dt);
+		}
+		else
+		{
+			vel.X = Mathf.Lerp(vel.X, 0.0f, 10.0f * dt);
+			vel.Z = Mathf.Lerp(vel.Z, 0.0f, 10.0f * dt);
+		}
+	}
+
+	private bool IsBackedIntoCorner(Vector3 threatPos)
+	{
+		var spaceState = GetWorld3D()?.DirectSpaceState;
+		if (spaceState == null)
+			return false;
+
+		Vector3 away = GlobalPosition - threatPos;
+		away.Y = 0.0f;
+		if (away.LengthSquared() < 0.001f)
+			away = GlobalTransform.Basis.Z;
+		else
+			away = away.Normalized();
+
+		Vector3 right = new Vector3(-away.Z, 0.0f, away.X);
+		Vector3 origin = GlobalPosition + Vector3.Up * GetStanceProbeHeight();
+		var exclude = new Godot.Collections.Array<Rid> { GetRid() };
+		if (_fleeThreat is CollisionObject3D threatBody && IsInstanceValid(threatBody))
+			exclude.Add(threatBody.GetRid());
+
+		Vector3 leftBack = (away * 0.78f - right * 0.62f).Normalized();
+		Vector3 rightBack = (away * 0.78f + right * 0.62f).Normalized();
+
+		float backFrac = ProbeWallFraction(spaceState, origin, away, DesperationCornerWallDist, exclude);
+		float leftBackFrac = ProbeWallFraction(spaceState, origin, leftBack, DesperationCornerWallDist, exclude);
+		float rightBackFrac = ProbeWallFraction(spaceState, origin, rightBack, DesperationCornerWallDist, exclude);
+
+		// Hemmed in against a wall or corner with no room behind or to the rear-diagonals
+		bool rearBlocked = backFrac < 0.85f && leftBackFrac < 0.92f && rightBackFrac < 0.92f;
+		if (rearBlocked)
+			return true;
+
+		// Or the only path out leads straight back toward the threat while a wall is directly behind us
+		if (backFrac < 0.95f)
+		{
+			if (_path.Count == 0 || _pathIndex >= _path.Count)
+				return true;
+
+			Vector3 toNextWp = _path[_pathIndex] - GlobalPosition;
+			toNextWp.Y = 0.0f;
+			if (toNextWp.LengthSquared() > 0.04f && toNextWp.Normalized().Dot(-away) > 0.35f)
+				return true;
+		}
+
+		return false;
 	}
 
 	private NoiseInvestigator FindNearestVisibleNpcThreat()
@@ -1865,7 +2006,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 		{
 			Vector3 desiredDir = toTarget.Normalized();
 			Vector3 steeredDir = ComputeSteeredMoveDir(desiredDir);
-			float effectiveSpeed = _activeMoveSpeed * GetStanceSpeedMultiplier();
+			float effectiveSpeed = GetEffectiveMoveSpeed(_activeMoveSpeed);
 			vel.X = Mathf.Lerp(vel.X, steeredDir.X * effectiveSpeed, 11.0f * dt);
 			vel.Z = Mathf.Lerp(vel.Z, steeredDir.Z * effectiveSpeed, 11.0f * dt);
 
@@ -1886,11 +2027,11 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	protected virtual NpcStance GetRoutineDesiredStance() => NpcStance.Standing;
 
-	protected float GetStanceSpeedMultiplier() => CurrentStance switch
+	protected float GetEffectiveMoveSpeed(float standingSpeed) => CurrentStance switch
 	{
-		NpcStance.Prone => ProneSpeedMultiplier,
-		NpcStance.Crouching => CrouchSpeedMultiplier,
-		_ => 1.0f
+		NpcStance.Prone => ProneSpeed,
+		NpcStance.Crouching => CrouchSpeed,
+		_ => standingSpeed
 	};
 
 	private float GetStanceProbeHeight() => Mathf.Clamp(_currentCapsuleHeight * 0.50f, 0.26f, 0.85f);
@@ -2153,7 +2294,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 		bool shouldBeMoving = routineMoving
 			|| CurrentState == NpcState.InvestigatingMove
 			|| CurrentState == NpcState.SearchingMove
-			|| CurrentState == NpcState.Fleeing
+			|| (CurrentState == NpcState.Fleeing && !IsDesperate)
 			|| CurrentState == NpcState.Returning
 			|| (CurrentState == NpcState.Chasing && GlobalPosition.DistanceTo(_lastKnownPlayerPos) > StopDistanceFromPlayer + 0.35f);
 
@@ -2342,7 +2483,7 @@ public partial class NoiseInvestigator : CharacterBody3D
 		}
 
 		float alertnessTint = Mathf.Clamp((_alertness - 1.0f) * 0.45f, 0.0f, 0.35f);
-		float alertT = CurrentState == NpcState.Chasing ? 1.0f : Mathf.Clamp(Mathf.Max(_detectionLevel, alertnessTint), 0.0f, 0.85f);
+		float alertT = (CurrentState == NpcState.Chasing || IsDesperate) ? 1.0f : Mathf.Clamp(Mathf.Max(_detectionLevel, alertnessTint), 0.0f, 0.85f);
 		Color targetColor = LanternIdleColor.Lerp(LanternAlertColor, alertT);
 		_carriedLantern.ColorTintOverride = _carriedLantern.ColorTintOverride.Lerp(targetColor, 6.0f * dt);
 
