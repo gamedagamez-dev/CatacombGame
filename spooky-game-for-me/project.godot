@@ -505,4 +505,5 @@ toggle_notebook={
 [rendering]
 
 rendering_device/driver.windows="d3d12"
+lights_and_shadows/multi_bounce_occlusion/enabled=true
 global_illumination/gi/use_half_resolution=true
