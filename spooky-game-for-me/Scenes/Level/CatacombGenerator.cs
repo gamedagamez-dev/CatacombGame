@@ -372,7 +372,7 @@ public partial class CatacombGenerator : Node3D
 				lm.Pivot = SpawnLandmark(BigLandmarkRoomPiece, prefix, lm.Origin, lm.RotSteps);
 				if (SpawnLandmarkNpc && (SurvivalNpcScene != null || LandmarkNpcScene != null))
 				{
-					SpawnLandmarkNpcEntity(lm.Origin, bigRoomCount);
+					SpawnLandmarkNpcEntity(lm.Origin, rng, bigRoomCount);
 				}
 			}
 		}
@@ -1246,9 +1246,9 @@ public partial class CatacombGenerator : Node3D
 		_walkableGraph[se] = DirMask.West | DirMask.North;
 	}
 
-	private void SpawnLandmarkNpcEntity(Vector2I landmarkOrigin, int index = 1)
+	private void SpawnLandmarkNpcEntity(Vector2I landmarkOrigin, RandomNumberGenerator rng, int index = 1)
 	{
-		PackedScene sceneToSpawn = (UseSurvivalNpc && SurvivalNpcScene != null) ? SurvivalNpcScene : LandmarkNpcScene;
+		PackedScene sceneToSpawn = SurvivalNpcScene ?? LandmarkNpcScene;
 		if (sceneToSpawn == null)
 			return;
 
@@ -1257,12 +1257,23 @@ public partial class CatacombGenerator : Node3D
 		npc.Name = index == 1 ? baseName : $"{baseName}_{index}";
 		Vector3 homePos = GetLandmarkCenterWorld(landmarkOrigin) + new Vector3(0.0f, 0.1f, 0.0f);
 		npc.Position = homePos - GlobalPosition;
-		_tilesRoot.AddChild(npc);
+
+		NoiseInvestigator.NpcArchetype[] archetypes =
+		{
+			NoiseInvestigator.NpcArchetype.Stalker,
+			NoiseInvestigator.NpcArchetype.Scavenger,
+			NoiseInvestigator.NpcArchetype.Timid,
+			NoiseInvestigator.NpcArchetype.Hunter
+		};
 
 		if (npc is NoiseInvestigator investigator)
 		{
+			// Set EnemyType before AddChild so _Ready() initializes Fear for the rolled archetype
+			investigator.EnemyType = archetypes[rng.RandiRange(0, archetypes.Length - 1)];
 			investigator.Initialize(this, homePos);
 		}
+
+		_tilesRoot.AddChild(npc);
 	}
 
 	// Picks a random walkable tile in the catacombs for AI patrol and scavenging routes.
