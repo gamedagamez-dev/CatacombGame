@@ -5,6 +5,7 @@
 [ext_resource type="PackedScene" path="res://Scenes/Entity/Player/player_satchel.tscn" id="3_satchel"]
 [ext_resource type="Script" path="res://Scenes/Entity/Player/PlayerNeeds.cs" id="4_needs"]
 [ext_resource type="Script" path="res://Scenes/Entity/Player/PlayerNotebook.cs" id="5_notebook"]
+[ext_resource type="Script" path="res://Scenes/Entity/Player/PlayerHealth.cs" id="6_health"]
 
 [sub_resource type="PhysicsMaterial" id="PhysicsMaterial_player"]
 friction = 0.0
@@ -100,5 +101,8 @@ target_position = Vector3(0, 0.45, 0)
 
 [node name="PlayerNeeds" type="Node" parent="."]
 script = ExtResource("4_needs")
+
+[node name="PlayerHealth" type="Node" parent="."]
+script = ExtResource("6_health")
 
 [node name="PauseMenu" parent="." instance=ExtResource("2_pause")]

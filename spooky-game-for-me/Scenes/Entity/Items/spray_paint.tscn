@@ -1,0 +1,94 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://Scenes/Entity/Items/WallMarkerItem.cs" id="1_marker"]
+[ext_resource type="Script" uid="uid://c7275u8t4thh" path="res://Scenes/Systems/Audio/PhysicsSoundEmitter.cs" id="2_snd"]
+[ext_resource type="AudioStream" uid="uid://bqt3rw05i1h6g" path="res://Assets/SoundAssets/TinCanFalling.ogg" id="3_sfx"]
+
+[sub_resource type="PhysicsMaterial" id="PhysicsMaterial_spray"]
+friction = 0.55
+bounce = 0.22
+
+[sub_resource type="CylinderShape3D" id="CylinderShape3D_spray"]
+height = 0.195
+radius = 0.033
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_can"]
+albedo_color = Color(0.22, 0.23, 0.25, 1)
+metallic = 0.72
+roughness = 0.36
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_can"]
+material = SubResource("StandardMaterial3D_can")
+top_radius = 0.032
+bottom_radius = 0.032
+height = 0.155
+radial_segments = 14
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_cap"]
+albedo_color = Color(0.92, 0.22, 0.16, 1)
+roughness = 0.48
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_cap"]
+material = SubResource("StandardMaterial3D_cap")
+top_radius = 0.022
+bottom_radius = 0.032
+height = 0.026
+radial_segments = 14
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_nozzle"]
+albedo_color = Color(0.92, 0.92, 0.9, 1)
+roughness = 0.6
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_nozzle"]
+material = SubResource("StandardMaterial3D_nozzle")
+top_radius = 0.008
+bottom_radius = 0.008
+height = 0.016
+radial_segments = 10
+
+[node name="SprayPaint" type="RigidBody3D"]
+collision_layer = 1
+collision_mask = 7
+mass = 0.34
+physics_material_override = SubResource("PhysicsMaterial_spray")
+continuous_cd = true
+contact_monitor = true
+max_contacts_reported = 6
+script = ExtResource("1_marker")
+Kind = 1
+PaintColor = Color(0.92, 0.22, 0.16, 1)
+MaxCapacity = 100.0
+DrawRange = 2.35
+BrushRadiusMeters = 0.058
+DrainPerMeter = 6.5
+DrainPerSecondWhileHeldOnWall = 4.2
+SoundLoudness = 0.42
+SoundRange = 11.5
+SoundIntervalSeconds = 0.30
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+shape = SubResource("CylinderShape3D_spray")
+
+[node name="BodyMesh" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.012, 0)
+mesh = SubResource("CylinderMesh_can")
+
+[node name="CapMesh" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.078, 0)
+mesh = SubResource("CylinderMesh_cap")
+
+[node name="NozzleMesh" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.098, 0)
+mesh = SubResource("CylinderMesh_nozzle")
+
+[node name="PhysicsSoundEmitter" type="Node" parent="."]
+script = ExtResource("2_snd")
+ImpactSound = ExtResource("3_sfx")
+MinImpactSpeed = 0.8
+MaxImpactSpeed = 7.5
+LoudnessMultiplier = 1.05
+MaxSoundRange = 16.0
+CooldownSeconds = 0.18
+PitchMin = 1.05
+PitchMax = 1.28
+VolumeDbOffset = -4.0

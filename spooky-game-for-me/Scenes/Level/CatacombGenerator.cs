@@ -46,6 +46,47 @@ public partial class CatacombGenerator : Node3D
 		}
 	}
 
+	private sealed class PlacedLandmark
+	{
+		public readonly Vector2I Origin;
+		public readonly int RotSteps;
+		public readonly bool IsSurvivalRoom;
+		public Node3D Pivot;
+
+		public PlacedLandmark(Vector2I origin, int rotSteps, bool isSurvivalRoom)
+		{
+			Origin = origin;
+			RotSteps = rotSteps;
+			IsSurvivalRoom = isSurvivalRoom;
+		}
+	}
+
+	private sealed class PendingPropPlacement
+	{
+		public readonly Node3D Item;
+		public readonly Vector3 AnchorLocalPos;
+		public readonly Vector3 DesiredLocalPos;
+		public readonly float HalfHeight;
+		public readonly float WallClearanceRadius;
+		public readonly bool SnapToFloorAndClearWalls;
+
+		public PendingPropPlacement(
+			Node3D item,
+			Vector3 anchorLocalPos,
+			Vector3 desiredLocalPos,
+			float halfHeight,
+			float wallClearanceRadius,
+			bool snapToFloorAndClearWalls)
+		{
+			Item = item;
+			AnchorLocalPos = anchorLocalPos;
+			DesiredLocalPos = desiredLocalPos;
+			HalfHeight = halfHeight;
+			WallClearanceRadius = wallClearanceRadius;
+			SnapToFloorAndClearWalls = snapToFloorAndClearWalls;
+		}
+	}
+
 	private static readonly (Vector2I Offset, DirMask Dir, DirMask Opposite)[] Directions =
 	{
 		(new Vector2I(0, -1), DirMask.North, DirMask.South),
@@ -65,20 +106,33 @@ public partial class CatacombGenerator : Node3D
 	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float RoomVariantChance = 0.35f;
 	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float BlockedAlcoveChance = 0.25f;
 	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float CrawlspaceChance = 0.18f;
+	[Export] public bool EnableOcclusionCulling = true;
+
+	[ExportGroup("Performance & Chunks")]
+	[Export] public bool EnableSpatialChunks = true;
+	[Export] public int ChunkSizeInTiles = 4;               // 4x4 tiles (~13m x 13m) per chunk
+	[Export] public int ChunkLoadDistance = 3;              // Chebyshev chunk radius around player (7x7 chunks)
+	[Export] public float ChunkPropRefreshInterval = 0.45f; // Periodic CCD/visibility refresh for loose world props
 
 	[ExportGroup("Landmarks")]
 	[Export] public bool SpawnBigLandmarkRoom = true;
 	[Export] public PackedScene BigLandmarkRoomPiece;
 	[Export] public bool SpawnSurvivalLandmarkRoom = true;
 	[Export] public PackedScene BigLandmarkSurvivalRoomPiece;
+	[Export] public int ExtraLandmarkTileIntervalMin = 80;
+	[Export] public int ExtraLandmarkTileIntervalMax = 120;
 	[Export] public bool SpawnLandmarkNpc = true;
+	[Export] public bool UseSurvivalNpc = true;
 	[Export] public PackedScene LandmarkNpcScene;
+	[Export] public PackedScene SurvivalNpcScene;
 
 	[ExportGroup("Player Placement")]
 	[Export] public NodePath PlayerPath;
 	[Export] public float PlayerSpawnHeight = 1.05f;
 	[Export] public bool SpawnStarterFlashlight = true;
 	[Export] public PackedScene FlashlightScene;
+	[Export] public bool SpawnStarterBattery = true;
+	[Export] public bool SpawnStarterChalk = true;
 	[Export] public bool SpawnStarterTinCans = true;
 	[Export] public PackedScene TinCanScene;
 	[Export] public bool SpawnStarterConsumables = true;
@@ -89,13 +143,25 @@ public partial class CatacombGenerator : Node3D
 	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float WorldConsumableChance = 0.008f;
 	[Export] public PackedScene FoodConsumableScene;
 	[Export] public PackedScene WaterConsumableScene;
+	[Export] public PackedScene BandageScene;
 	[Export] public PackedScene OilLanternScene;
 	[Export] public PackedScene BatteryScene;
 	[Export] public PackedScene OilCanisterScene;
-	[Export(PropertyHint.Range, "0.0,1.0,0.005")] public float DeadendBatteryChance = 0.045f;
+	[Export] public PackedScene KnifeScene;
+	[Export] public PackedScene ChalkScene;
+	[Export] public PackedScene SprayPaintScene;
+	[Export] public PackedScene CompassScene;
+	[Export(PropertyHint.Range, "0.0,1.0,0.005")] public float DeadendBatteryChance = 0.085f;
 	[Export(PropertyHint.Range, "0.0,1.0,0.005")] public float DeadendOilCanisterChance = 0.02f;
-	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float LandmarkBatteryChance = 0.55f;
+	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float LandmarkBatteryChance = 0.70f;
 	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float LandmarkOilCanisterChance = 0.25f;
+	[Export(PropertyHint.Range, "0.0,1.0,0.001")] public float DeadendKnifeChance = 0.004f;
+	[Export(PropertyHint.Range, "0.0,1.0,0.005")] public float LandmarkKnifeChance = 0.015f;
+	[Export(PropertyHint.Range, "0.0,1.0,0.005")] public float WorldChalkChance = 0.045f;
+	[Export(PropertyHint.Range, "0.0,1.0,0.005")] public float WorldSprayPaintChance = 0.022f;
+	[Export(PropertyHint.Range, "0.0,1.0,0.05")] public float LandmarkSprayPaintChance = 0.35f;
+	[Export(PropertyHint.Range, "0.0,1.0,0.002")] public float DeadendCompassChance = 0.012f;
+	[Export(PropertyHint.Range, "0.0,1.0,0.01")] public float LandmarkCompassChance = 0.08f;
 
 	[ExportGroup("Modular Pieces")]
 	[Export] public PackedScene StraightPiece;
@@ -125,22 +191,58 @@ public partial class CatacombGenerator : Node3D
 	public bool HasLandmark { get; private set; }
 	public Vector2I SurvivalLandmarkOrigin { get; private set; }
 	public bool HasSurvivalLandmark { get; private set; }
+	public int TotalLandmarkCount => _placedLandmarks.Count;
 	public int ActiveSeed { get; private set; }
 
 	private Node3D _tilesRoot;
 	private StandardMaterial3D _plugMaterial;
 	private readonly List<PieceEntry> _oneWayDeadends = new();
 	private readonly List<PieceEntry> _cornerBlockedVariants = new();
+	private readonly List<PlacedLandmark> _placedLandmarks = new();
 	// Full walkable cell graph (corridors + 2x2 landmark interiors) used by NPCs for corridor pathfinding
 	private readonly Dictionary<Vector2I, DirMask> _walkableGraph = new();
 	// Low-ceiling crawlspace tiles so standing NPCs route around them when a full-height path exists
 	private readonly HashSet<Vector2I> _crawlspaceCells = new();
+	// Cached lightweight closed-wall quad ArrayOccluder3D per doorway mask (at most 16 entries)
+	private readonly Dictionary<DirMask, ArrayOccluder3D> _tileWallOccluderCache = new();
+	private ArrayOccluder3D _landmarkWallOccluder;
+	// Spatial chunk containers (Chunk_X_Y) and currently loaded chunk coords around the player
+	private readonly Dictionary<Vector2I, Node3D> _chunkRoots = new();
+	private readonly HashSet<Vector2I> _loadedChunks = new();
+	// Spawned world RigidBody3D props managed for chunk-based ContinuousCd and sleep/visibility
+	private readonly List<RigidBody3D> _trackedWorldProps = new();
+	private readonly HashSet<RigidBody3D> _chunkFrozenProps = new();
+	private Node3D _cachedPlayer;
+	private Vector2I _lastPlayerChunk;
+	private bool _hasPlayerChunk;
+	private float _chunkPropRefreshTimer;
+	// Props held frozen until Jolt finishes registering newly spawned static GLB floor/wall colliders
+	private readonly List<PendingPropPlacement> _pendingProps = new();
+	private int _pendingPropPhysicsFrames;
 
 	public override void _Ready()
 	{
 		LoadDefaultPiecesIfUnset();
 		BuildVariantPools();
 		Generate();
+	}
+
+	public override void _PhysicsProcess(double delta)
+	{
+		if (_pendingPropPhysicsFrames > 0)
+		{
+			_pendingPropPhysicsFrames--;
+			if (_pendingPropPhysicsFrames == 0)
+			{
+				FinalizeSpawnedProps();
+			}
+			return;
+		}
+
+		if (EnableSpatialChunks && _chunkRoots.Count > 0)
+		{
+			UpdateSpatialChunks((float)delta);
+		}
 	}
 
 	public void Generate()
@@ -151,6 +253,18 @@ public partial class CatacombGenerator : Node3D
 			_tilesRoot.QueueFree();
 		}
 
+		NpcFactionCoordinator.ClearAll();
+		WallMarkCanvas.ClearAll();
+		_pendingProps.Clear();
+		_pendingPropPhysicsFrames = 0;
+		_chunkRoots.Clear();
+		_loadedChunks.Clear();
+		_trackedWorldProps.Clear();
+		_chunkFrozenProps.Clear();
+		_tileWallOccluderCache.Clear();
+		_landmarkWallOccluder = null;
+		_hasPlayerChunk = false;
+		_chunkPropRefreshTimer = 0.0f;
 		_tilesRoot = new Node3D { Name = "GeneratedTiles" };
 		AddChild(_tilesRoot);
 
@@ -173,31 +287,63 @@ public partial class CatacombGenerator : Node3D
 		var cells = new Dictionary<Vector2I, DirMask>();
 		var reservedCells = new HashSet<Vector2I>();
 		var landmarkEntrances = new List<LandmarkEntrance>();
+		_placedLandmarks.Clear();
 		_crawlspaceCells.Clear();
 
 		SpawnCell = new Vector2I(width / 2, height / 2);
 		HasLandmark = false;
 		HasSurvivalLandmark = false;
-		int landmarkRotSteps = 0;
-		int survivalRotSteps = 0;
 
-		// 1. Reserve 2x2 footprints for the Big Landmark Room and Survival Room before carving corridors
-		if (SpawnBigLandmarkRoom && BigLandmarkRoomPiece != null && TryPickLandmarkPlacement(width, height, reservedCells, rng, out Vector2I origin, out int rotSteps))
+		bool canSpawnBig = SpawnBigLandmarkRoom && BigLandmarkRoomPiece != null;
+		bool canSpawnSurvival = SpawnSurvivalLandmarkRoom && BigLandmarkSurvivalRoomPiece != null;
+
+		// 1. Reserve 2x2 footprints for the base Big Landmark Room, Survival Room, and extra landmarks
+		if (canSpawnBig && TryPickLandmarkPlacement(width, height, reservedCells, rng, out Vector2I origin, out int rotSteps))
 		{
 			HasLandmark = true;
 			LandmarkOrigin = origin;
-			landmarkRotSteps = rotSteps;
+			_placedLandmarks.Add(new PlacedLandmark(origin, rotSteps, isSurvivalRoom: false));
 			Reserve2x2Cells(origin, reservedCells);
 			landmarkEntrances.AddRange(GetBigLandmarkEntrances(origin, rotSteps));
 		}
 
-		if (SpawnSurvivalLandmarkRoom && BigLandmarkSurvivalRoomPiece != null && TryPickLandmarkPlacement(width, height, reservedCells, rng, out Vector2I survivalOrigin, out int survRotSteps))
+		if (canSpawnSurvival && TryPickLandmarkPlacement(width, height, reservedCells, rng, out Vector2I survivalOrigin, out int survRotSteps))
 		{
 			HasSurvivalLandmark = true;
 			SurvivalLandmarkOrigin = survivalOrigin;
-			survivalRotSteps = survRotSteps;
+			_placedLandmarks.Add(new PlacedLandmark(survivalOrigin, survRotSteps, isSurvivalRoom: true));
 			Reserve2x2Cells(survivalOrigin, reservedCells);
 			landmarkEntrances.AddRange(GetBigLandmarkEntrances(survivalOrigin, survRotSteps));
+		}
+
+		// Add an extra landmark for every 80-120 tiles in the generated map
+		if (canSpawnBig || canSpawnSurvival)
+		{
+			int minInterval = Mathf.Max(1, ExtraLandmarkTileIntervalMin);
+			int maxInterval = Mathf.Max(minInterval, ExtraLandmarkTileIntervalMax);
+			int nextThreshold = rng.RandiRange(minInterval, maxInterval);
+			while (targetCells >= nextThreshold)
+			{
+				if (!TryPickLandmarkPlacement(width, height, reservedCells, rng, out Vector2I extraOrigin, out int extraRotSteps))
+					break;
+
+				bool isSurvival = canSpawnSurvival && (!canSpawnBig || rng.Randf() < 0.5f);
+				_placedLandmarks.Add(new PlacedLandmark(extraOrigin, extraRotSteps, isSurvival));
+				if (isSurvival && !HasSurvivalLandmark)
+				{
+					HasSurvivalLandmark = true;
+					SurvivalLandmarkOrigin = extraOrigin;
+				}
+				else if (!isSurvival && !HasLandmark)
+				{
+					HasLandmark = true;
+					LandmarkOrigin = extraOrigin;
+				}
+
+				Reserve2x2Cells(extraOrigin, reservedCells);
+				landmarkEntrances.AddRange(GetBigLandmarkEntrances(extraOrigin, extraRotSteps));
+				nextThreshold += rng.RandiRange(minInterval, maxInterval);
+			}
 		}
 
 		cells[SpawnCell] = DirMask.None;
@@ -285,7 +431,7 @@ public partial class CatacombGenerator : Node3D
 			}
 		}
 
-		// 5. Spawn the actual 3D modular GLB meshes for every cell and both landmarks
+		// 5. Spawn the actual 3D modular GLB meshes for every cell and all placed landmarks
 		foreach (var kvp in cells)
 		{
 			SpawnTile(kvp.Key, kvp.Value, rng);
@@ -293,32 +439,62 @@ public partial class CatacombGenerator : Node3D
 
 		BuildWalkableGraph(cells, landmarkEntrances);
 
-		if (HasLandmark)
+		// Shuffle the 3 factions so multi-landmark maps get varied faction presence
+		NpcFaction[] factionOrder = { NpcFaction.Cultist, NpcFaction.Cataphile, NpcFaction.Police };
+		for (int i = factionOrder.Length - 1; i > 0; i--)
 		{
-			SpawnLandmark(BigLandmarkRoomPiece, "Landmark_BigRoom", LandmarkOrigin, landmarkRotSteps);
-			if (SpawnLandmarkNpc && LandmarkNpcScene != null)
+			int j = rng.RandiRange(0, i);
+			(factionOrder[i], factionOrder[j]) = (factionOrder[j], factionOrder[i]);
+		}
+
+		int bigRoomCount = 0;
+		int survivalRoomCount = 0;
+		foreach (var lm in _placedLandmarks)
+		{
+			if (lm.IsSurvivalRoom)
 			{
-				SpawnLandmarkNpcEntity();
+				survivalRoomCount++;
+				string prefix = survivalRoomCount == 1 ? "Landmark_SurvivalRoom" : $"Landmark_SurvivalRoom_{survivalRoomCount}";
+				lm.Pivot = SpawnLandmark(BigLandmarkSurvivalRoomPiece, prefix, lm.Origin, lm.RotSteps);
+				AttachSurvivalRoomBed(lm.Pivot);
+				SpawnSurvivalRoomConsumables(lm.Pivot, survivalRoomCount);
+			}
+			else
+			{
+				bigRoomCount++;
+				string prefix = bigRoomCount == 1 ? "Landmark_BigRoom" : $"Landmark_BigRoom_{bigRoomCount}";
+				lm.Pivot = SpawnLandmark(BigLandmarkRoomPiece, prefix, lm.Origin, lm.RotSteps);
+				if (SpawnLandmarkNpc && (SurvivalNpcScene != null || LandmarkNpcScene != null))
+				{
+					NpcFaction assignedFaction = factionOrder[(bigRoomCount - 1) % factionOrder.Length];
+					SpawnLandmarkNpcEntity(lm.Origin, rng, bigRoomCount, assignedFaction);
+				}
 			}
 		}
 
-		Node3D survivalPivot = null;
-		if (HasSurvivalLandmark)
+		// Spawn a roaming Cataphile group in a distant corridor so Cataphile squads can encounter each other
+		if (SpawnLandmarkNpc && (SurvivalNpcScene != null || LandmarkNpcScene != null) && cells.Count >= 18)
 		{
-			survivalPivot = SpawnLandmark(BigLandmarkSurvivalRoomPiece, "Landmark_SurvivalRoom", SurvivalLandmarkOrigin, survivalRotSteps);
-			AttachSurvivalRoomBed(survivalPivot);
-			SpawnSurvivalRoomConsumables(survivalPivot);
+			SpawnRoamingCataphileGroup(cells, rng);
 		}
 
 		GD.Print($"[CatacombGenerator] Generated {cells.Count} corridor tiles ({_crawlspaceCells.Count} crawlspaces)" +
-			(HasLandmark ? $" + 2x2 BigLandmarkRoom at {LandmarkOrigin} (rot {landmarkRotSteps * 90} deg)" : "") +
-			(HasSurvivalLandmark ? $" + 2x2 SurvivalRoom at {SurvivalLandmarkOrigin} (rot {survivalRotSteps * 90} deg)" : "") +
+			(bigRoomCount > 0 ? $" + {bigRoomCount}x BigLandmarkRoom" : "") +
+			(survivalRoomCount > 0 ? $" + {survivalRoomCount}x SurvivalRoom" : "") +
 			$" with seed {ActiveSeed}.");
 
 		// 6. Drop starter items on the floor in the spawn room and scatter world props/supplies
 		if (SpawnStarterFlashlight && FlashlightScene != null)
 		{
 			SpawnStarterFlashlightItem();
+		}
+		if (SpawnStarterBattery && BatteryScene != null)
+		{
+			SpawnStarterBatteryItem();
+		}
+		if (SpawnStarterChalk && ChalkScene != null)
+		{
+			SpawnStarterChalkItem();
 		}
 		if (SpawnStarterTinCans && TinCanScene != null)
 		{
@@ -332,16 +508,30 @@ public partial class CatacombGenerator : Node3D
 		{
 			SpawnWorldTinCans(cells, rng);
 		}
-		if (WorldConsumableChance > 0.0f && (FoodConsumableScene != null || WaterConsumableScene != null))
+		if (WorldConsumableChance > 0.0f && (FoodConsumableScene != null || WaterConsumableScene != null || BandageScene != null))
 		{
 			SpawnWorldConsumables(cells, rng);
 		}
 		if (BatteryScene != null || OilCanisterScene != null)
 		{
-			SpawnWorldFuelSupplies(cells, rng, survivalPivot);
+			SpawnWorldFuelSupplies(cells, rng);
+		}
+		if (KnifeScene != null && (DeadendKnifeChance > 0.0f || LandmarkKnifeChance > 0.0f))
+		{
+			SpawnWorldKnives(cells, rng);
+		}
+		if (ChalkScene != null || SprayPaintScene != null || CompassScene != null)
+		{
+			SpawnWorldMarkersAndCompass(cells, rng);
 		}
 
-		// 7. Defer player teleport by one frame so Jolt has finished registering all static floor colliders
+		// 7. Wait two physics frames so Jolt finishes registering all static GLB floor/wall colliders before settling props
+		if (_pendingProps.Count > 0)
+		{
+			_pendingPropPhysicsFrames = 2;
+		}
+
+		// Defer player teleport by one frame so Jolt has finished registering all static floor colliders
 		CallDeferred(nameof(PlacePlayerAtSpawn));
 	}
 
@@ -372,8 +562,8 @@ public partial class CatacombGenerator : Node3D
 		}
 	}
 
-	// Keeps a 1-cell border around the grid edges so the landmark's exterior doors always have room to connect,
-	// and avoids overlapping SpawnCell or any previously reserved 2x2 landmark footprint.
+	// Keeps a 1-cell border around the grid edges and a 1-cell corridor buffer between landmarks
+	// so exterior doors always have room to connect, while avoiding SpawnCell overlap.
 	private bool TryPickLandmarkPlacement(int width, int height, HashSet<Vector2I> reservedCells, RandomNumberGenerator rng, out Vector2I chosenOrigin, out int chosenRotSteps)
 	{
 		var validOrigins = new List<Vector2I>();
@@ -382,12 +572,13 @@ public partial class CatacombGenerator : Node3D
 			for (int y = 1; y <= height - 3; y++)
 			{
 				bool overlaps = false;
-				for (int dx = 0; dx < 2 && !overlaps; dx++)
+				for (int dx = -1; dx <= 2 && !overlaps; dx++)
 				{
-					for (int dy = 0; dy < 2; dy++)
+					for (int dy = -1; dy <= 2; dy++)
 					{
 						Vector2I c = new Vector2I(x + dx, y + dy);
-						if (c == SpawnCell || reservedCells.Contains(c))
+						bool insideFootprint = dx >= 0 && dx < 2 && dy >= 0 && dy < 2;
+						if ((insideFootprint && c == SpawnCell) || reservedCells.Contains(c))
 						{
 							overlaps = true;
 							break;
@@ -538,7 +729,8 @@ public partial class CatacombGenerator : Node3D
 		instance.Position = new Vector3(1.5625f, 0.0f, 1.5625f);
 		EnableDoubleSidedShadows(instance);
 		pivot.AddChild(instance);
-		_tilesRoot.AddChild(pivot);
+		AttachLandmarkOccluder(pivot);
+		GetOrCreateChunkRoot(GridToChunk(origin)).AddChild(pivot);
 		return pivot;
 	}
 
@@ -546,6 +738,7 @@ public partial class CatacombGenerator : Node3D
 	private void SpawnTile(Vector2I gridPos, DirMask mask, RandomNumberGenerator rng)
 	{
 		Vector3 worldPos = GridToWorld(gridPos);
+		DirMask effectiveOpenMask = mask;
 		int openings = CountBits(mask);
 		bool allowCrawlspace = gridPos != SpawnCell && CrawlspaceChance > 0.0f;
 
@@ -657,15 +850,17 @@ public partial class CatacombGenerator : Node3D
 		instance.Position = worldPos;
 		instance.Rotation = new Vector3(0.0f, rotSteps * Mathf.Pi * 0.5f, 0.0f);
 		EnableDoubleSidedShadows(instance);
-		_tilesRoot.AddChild(instance);
+		AttachTileWallOccluder(instance, effectiveOpenMask, rotSteps);
+		Node3D chunkRoot = GetOrCreateChunkRoot(GridToChunk(gridPos));
+		chunkRoot.AddChild(instance);
 
 		if (capDirection != DirMask.None)
 		{
-			SpawnDeadEndPlug(worldPos, capDirection);
+			SpawnDeadEndPlug(chunkRoot, worldPos, capDirection);
 		}
 	}
 
-	private void SpawnDeadEndPlug(Vector3 tileWorldPos, DirMask dir)
+	private void SpawnDeadEndPlug(Node3D chunkRoot, Vector3 tileWorldPos, DirMask dir)
 	{
 		_plugMaterial ??= new StandardMaterial3D
 		{
@@ -687,6 +882,14 @@ public partial class CatacombGenerator : Node3D
 
 		body.AddChild(meshInstance);
 		body.AddChild(collider);
+		if (EnableOcclusionCulling)
+		{
+			body.AddChild(new OccluderInstance3D
+			{
+				Name = "PlugOccluder",
+				Occluder = new BoxOccluder3D { Size = new Vector3(1.25f, 2.0f, 0.16f) }
+			});
+		}
 
 		float half = TileSize * 0.5f - 0.08f;
 		Vector3 offset = Vector3.Zero;
@@ -714,34 +917,60 @@ public partial class CatacombGenerator : Node3D
 
 		body.Position = tileWorldPos + offset;
 		body.Rotation = new Vector3(0.0f, rotY, 0.0f);
-		_tilesRoot.AddChild(body);
+		chunkRoot.AddChild(body);
 	}
 
 	private void SpawnStarterFlashlightItem()
 	{
+		Vector3 spawnCenter = GridToWorld(SpawnCell);
+		Vector3 desiredPos = spawnCenter + new Vector3(0.26f, 0.16f, -0.42f);
 		Node3D flashlight = FlashlightScene.Instantiate<Node3D>();
 		flashlight.Name = "StarterFlashlight";
-		flashlight.Position = GridToWorld(SpawnCell) + new Vector3(0.35f, 0.25f, -0.85f);
+		flashlight.Position = desiredPos;
 		flashlight.Rotation = new Vector3(0.0f, Mathf.DegToRad(22.0f), 0.0f);
-		_tilesRoot.AddChild(flashlight);
+		RegisterSpawnedProp(flashlight, spawnCenter, desiredPos, halfHeight: 0.055f, wallClearanceRadius: 0.14f, snapToFloorAndClearWalls: true);
+	}
+
+	private void SpawnStarterBatteryItem()
+	{
+		Vector3 spawnCenter = GridToWorld(SpawnCell);
+		Vector3 desiredPos = spawnCenter + new Vector3(0.36f, 0.14f, -0.30f);
+		Node3D battery = BatteryScene.Instantiate<Node3D>();
+		battery.Name = "StarterBattery";
+		battery.Position = desiredPos;
+		battery.Rotation = new Vector3(0.0f, Mathf.DegToRad(35.0f), Mathf.DegToRad(90.0f));
+		RegisterSpawnedProp(battery, spawnCenter, desiredPos, halfHeight: 0.036f, wallClearanceRadius: 0.09f, snapToFloorAndClearWalls: true);
+	}
+
+	private void SpawnStarterChalkItem()
+	{
+		Vector3 spawnCenter = GridToWorld(SpawnCell);
+		Vector3 desiredPos = spawnCenter + new Vector3(0.12f, 0.14f, -0.38f);
+		Node3D chalk = ChalkScene.Instantiate<Node3D>();
+		chalk.Name = "StarterChalk";
+		chalk.Position = desiredPos;
+		chalk.Rotation = new Vector3(0.0f, Mathf.DegToRad(-28.0f), Mathf.DegToRad(90.0f));
+		RegisterSpawnedProp(chalk, spawnCenter, desiredPos, halfHeight: 0.016f, wallClearanceRadius: 0.08f, snapToFloorAndClearWalls: true);
 	}
 
 	private void SpawnStarterTinCanItems()
 	{
+		Vector3 spawnCenter = GridToWorld(SpawnCell);
 		Vector3[] offsets =
 		{
-			new Vector3(-0.45f, 0.2f, -0.75f),
-			new Vector3(-0.22f, 0.2f, -0.95f)
+			new Vector3(-0.34f, 0.16f, -0.36f),
+			new Vector3(-0.18f, 0.16f, -0.46f)
 		};
 
 		for (int i = 0; i < offsets.Length; i++)
 		{
+			Vector3 desiredPos = spawnCenter + offsets[i];
 			Node3D can = TinCanScene.Instantiate<Node3D>();
 			can.Name = $"StarterTinCan_{i + 1}";
-			can.Position = GridToWorld(SpawnCell) + offsets[i];
+			can.Position = desiredPos;
 			// Lay the second can on its side so they look naturally tossed on the floor
 			can.Rotation = new Vector3(0.0f, Mathf.DegToRad(i * 45.0f), i == 1 ? Mathf.DegToRad(90.0f) : 0.0f);
-			_tilesRoot.AddChild(can);
+			RegisterSpawnedProp(can, spawnCenter, desiredPos, halfHeight: i == 1 ? 0.045f : 0.065f, wallClearanceRadius: 0.09f, snapToFloorAndClearWalls: true);
 		}
 	}
 
@@ -766,43 +995,46 @@ public partial class CatacombGenerator : Node3D
 				: 1;
 
 			// Keep cans tighter to the center in narrow halls so they never clip into corridor walls
-			float spread = CountBits(kvp.Value) >= 3 ? 0.80f : 0.58f;
+			float spread = CountBits(kvp.Value) >= 3 ? 0.65f : 0.42f;
 			Vector3 tileCenter = GridToWorld(cell);
 
 			for (int i = 0; i < canCount; i++)
 			{
 				float ox = rng.RandfRange(-spread, spread);
 				float oz = rng.RandfRange(-spread, spread);
-				SpawnLooseTinCan(tileCenter + new Vector3(ox, 0.0f, oz), rng, ++spawnedCount);
+				SpawnLooseTinCan(tileCenter, tileCenter + new Vector3(ox, 0.0f, oz), rng, ++spawnedCount);
 			}
 		}
 
-		// Drop a couple cans around the perimeter of the 2x2 landmark room, well clear of the NPC center
-		if (HasLandmark)
+		// Drop a couple cans around the perimeter of each 2x2 big landmark room, well clear of the NPC center
+		foreach (var lm in _placedLandmarks)
 		{
-			Vector3 landmarkLocalCenter = GridToWorld(LandmarkOrigin) + new Vector3(TileSize * 0.5f, 0.0f, TileSize * 0.5f);
+			if (lm.IsSurvivalRoom)
+				continue;
+
+			Vector3 landmarkLocalCenter = GridToWorld(lm.Origin) + new Vector3(TileSize * 0.5f, 0.0f, TileSize * 0.5f);
 			int landmarkCans = rng.RandiRange(2, 3);
 			for (int i = 0; i < landmarkCans; i++)
 			{
 				float angle = rng.RandfRange(0.0f, Mathf.Tau);
-				float radius = rng.RandfRange(1.25f, 2.0f);
+				float radius = rng.RandfRange(1.25f, 1.95f);
 				Vector3 offset = new Vector3(Mathf.Cos(angle) * radius, 0.0f, Mathf.Sin(angle) * radius);
-				SpawnLooseTinCan(landmarkLocalCenter + offset, rng, ++spawnedCount);
+				SpawnLooseTinCan(landmarkLocalCenter, landmarkLocalCenter + offset, rng, ++spawnedCount);
 			}
 		}
 	}
 
-	private void SpawnLooseTinCan(Vector3 floorLocalPos, RandomNumberGenerator rng, int index)
+	private void SpawnLooseTinCan(Vector3 anchorLocalPos, Vector3 floorLocalPos, RandomNumberGenerator rng, int index)
 	{
 		bool onSide = rng.Randf() < 0.55f;
-		// Spawn just above the stone floor so gravity settles the can quietly below the sound threshold
-		float restY = onSide ? 0.06f : 0.085f;
+		float halfHeight = onSide ? 0.045f : 0.065f;
+		Vector3 desiredPos = new Vector3(floorLocalPos.X, halfHeight + 0.09f, floorLocalPos.Z);
 
 		Node3D can = TinCanScene.Instantiate<Node3D>();
 		can.Name = $"WorldTinCan_{index}";
-		can.Position = new Vector3(floorLocalPos.X, restY, floorLocalPos.Z);
+		can.Position = desiredPos;
 		can.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), onSide ? Mathf.DegToRad(90.0f) : 0.0f);
-		_tilesRoot.AddChild(can);
+		RegisterSpawnedProp(can, anchorLocalPos, desiredPos, halfHeight, wallClearanceRadius: 0.09f, snapToFloorAndClearWalls: true);
 	}
 
 	// Drops a starter ration and water bottle in the spawn room so the player can test them right away.
@@ -812,20 +1044,22 @@ public partial class CatacombGenerator : Node3D
 
 		if (FoodConsumableScene != null)
 		{
+			Vector3 desiredPos = spawnCenter + new Vector3(0.28f, 0.14f, -0.14f);
 			Node3D food = FoodConsumableScene.Instantiate<Node3D>();
 			food.Name = "StarterFoodRation";
-			food.Position = spawnCenter + new Vector3(0.62f, 0.12f, -0.58f);
+			food.Position = desiredPos;
 			food.Rotation = new Vector3(0.0f, Mathf.DegToRad(-18.0f), 0.0f);
-			_tilesRoot.AddChild(food);
+			RegisterSpawnedProp(food, spawnCenter, desiredPos, halfHeight: 0.036f, wallClearanceRadius: 0.12f, snapToFloorAndClearWalls: true);
 		}
 
 		if (WaterConsumableScene != null)
 		{
+			Vector3 desiredPos = spawnCenter + new Vector3(0.40f, 0.20f, -0.18f);
 			Node3D water = WaterConsumableScene.Instantiate<Node3D>();
 			water.Name = "StarterWaterBottle";
-			water.Position = spawnCenter + new Vector3(0.84f, 0.16f, -0.68f);
+			water.Position = desiredPos;
 			water.Rotation = new Vector3(0.0f, Mathf.DegToRad(14.0f), 0.0f);
-			_tilesRoot.AddChild(water);
+			RegisterSpawnedProp(water, spawnCenter, desiredPos, halfHeight: 0.11f, wallClearanceRadius: 0.09f, snapToFloorAndClearWalls: true);
 		}
 	}
 
@@ -854,51 +1088,66 @@ public partial class CatacombGenerator : Node3D
 
 	// Places guaranteed food + water on top of the shelf/bed inside CatacombsBigLandmarkSurvivalroom.glb.
 	// In pivot-local space the shelf top surface spans x=1.00..3.12, y=0.56, z=2.12..3.12.
-	private void SpawnSurvivalRoomConsumables(Node3D survivalPivot)
+	private void SpawnSurvivalRoomConsumables(Node3D survivalPivot, int roomIndex = 1)
 	{
 		if (survivalPivot == null)
 			return;
 
+		string namePrefix = roomIndex == 1 ? "SurvivalRoom" : $"SurvivalRoom_{roomIndex}";
 		Transform3D pivotXform = survivalPivot.Transform;
 		float yaw = survivalPivot.Rotation.Y;
 
 		if (FoodConsumableScene != null)
 		{
+			Vector3 pos = pivotXform * new Vector3(1.78f, 0.64f, 2.58f);
 			Node3D food = FoodConsumableScene.Instantiate<Node3D>();
-			food.Name = "SurvivalRoom_FoodRation";
-			food.Position = pivotXform * new Vector3(1.78f, 0.62f, 2.58f);
+			food.Name = $"{namePrefix}_FoodRation";
+			food.Position = pos;
 			food.Rotation = new Vector3(0.0f, yaw + Mathf.DegToRad(12.0f), 0.0f);
-			_tilesRoot.AddChild(food);
+			RegisterSpawnedProp(food, pos, pos, halfHeight: 0.036f, wallClearanceRadius: 0.12f, snapToFloorAndClearWalls: false);
 		}
 
 		if (WaterConsumableScene != null)
 		{
+			Vector3 pos = pivotXform * new Vector3(2.26f, 0.70f, 2.60f);
 			Node3D water = WaterConsumableScene.Instantiate<Node3D>();
-			water.Name = "SurvivalRoom_WaterBottle";
-			water.Position = pivotXform * new Vector3(2.26f, 0.68f, 2.60f);
+			water.Name = $"{namePrefix}_WaterBottle";
+			water.Position = pos;
 			water.Rotation = new Vector3(0.0f, yaw - Mathf.DegToRad(20.0f), 0.0f);
-			_tilesRoot.AddChild(water);
+			RegisterSpawnedProp(water, pos, pos, halfHeight: 0.11f, wallClearanceRadius: 0.09f, snapToFloorAndClearWalls: false);
+		}
+
+		// Guaranteed bandage sitting on the survival room shelf
+		if (BandageScene != null)
+		{
+			Vector3 pos = pivotXform * new Vector3(2.58f, 0.64f, 2.74f);
+			Node3D bandage = BandageScene.Instantiate<Node3D>();
+			bandage.Name = $"{namePrefix}_Bandage";
+			bandage.Position = pos;
+			bandage.Rotation = new Vector3(0.0f, yaw + Mathf.DegToRad(26.0f), 0.0f);
+			RegisterSpawnedProp(bandage, pos, pos, halfHeight: 0.045f, wallClearanceRadius: 0.09f, snapToFloorAndClearWalls: false);
 		}
 
 		// Guaranteed oil lantern sitting on the survival room shelf
 		if (OilLanternScene != null)
 		{
+			Vector3 pos = pivotXform * new Vector3(1.36f, 0.72f, 2.54f);
 			Node3D lantern = OilLanternScene.Instantiate<Node3D>();
-			lantern.Name = "SurvivalRoom_OilLantern";
-			lantern.Position = pivotXform * new Vector3(1.36f, 0.70f, 2.54f);
+			lantern.Name = $"{namePrefix}_OilLantern";
+			lantern.Position = pos;
 			lantern.Rotation = new Vector3(0.0f, yaw + Mathf.DegToRad(18.0f), 0.0f);
-			_tilesRoot.AddChild(lantern);
+			RegisterSpawnedProp(lantern, pos, pos, halfHeight: 0.13f, wallClearanceRadius: 0.12f, snapToFloorAndClearWalls: false);
 		}
 	}
 
-	// Spawns single-use batteries (very rare in deadends, more common in landmarks) and
-	// 3-use oil canisters (even rarer in both deadends and landmarks).
-	private void SpawnWorldFuelSupplies(Dictionary<Vector2I, DirMask> cells, RandomNumberGenerator rng, Node3D survivalPivot)
+	// Spawns single-use batteries (rare in deadends, more common in landmarks) and
+	// 3-use oil canisters (rarer in both deadends and landmarks).
+	private void SpawnWorldFuelSupplies(Dictionary<Vector2I, DirMask> cells, RandomNumberGenerator rng)
 	{
 		int batteryCount = 0;
 		int canisterCount = 0;
 
-		// 1. Deadends only: very rare batteries and even rarer oil canisters
+		// 1. Deadends only: batteries and rarer oil canisters
 		foreach (var kvp in cells)
 		{
 			Vector2I cell = kvp.Key;
@@ -906,73 +1155,228 @@ public partial class CatacombGenerator : Node3D
 				continue;
 
 			Vector3 tileCenter = GridToWorld(cell);
-			float ox = rng.RandfRange(-0.42f, 0.42f);
-			float oz = rng.RandfRange(-0.42f, 0.42f);
+			float ox = rng.RandfRange(-0.34f, 0.34f);
+			float oz = rng.RandfRange(-0.34f, 0.34f);
 
 			if (OilCanisterScene != null && rng.Randf() < DeadendOilCanisterChance)
 			{
+				Vector3 desiredPos = new Vector3(tileCenter.X + ox, 0.20f, tileCenter.Z + oz);
 				Node3D canister = OilCanisterScene.Instantiate<Node3D>();
 				canister.Name = $"DeadendOilCanister_{++canisterCount}";
-				canister.Position = new Vector3(tileCenter.X + ox, 0.12f, tileCenter.Z + oz);
+				canister.Position = desiredPos;
 				canister.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), 0.0f);
-				_tilesRoot.AddChild(canister);
+				RegisterSpawnedProp(canister, tileCenter, desiredPos, halfHeight: 0.105f, wallClearanceRadius: 0.11f, snapToFloorAndClearWalls: true);
 			}
 			else if (BatteryScene != null && rng.Randf() < DeadendBatteryChance)
 			{
+				Vector3 desiredPos = new Vector3(tileCenter.X + ox, 0.14f, tileCenter.Z + oz);
 				Node3D battery = BatteryScene.Instantiate<Node3D>();
 				battery.Name = $"DeadendBattery_{++batteryCount}";
-				battery.Position = new Vector3(tileCenter.X + ox, 0.05f, tileCenter.Z + oz);
+				battery.Position = desiredPos;
 				battery.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), Mathf.DegToRad(90.0f));
-				_tilesRoot.AddChild(battery);
+				RegisterSpawnedProp(battery, tileCenter, desiredPos, halfHeight: 0.036f, wallClearanceRadius: 0.09f, snapToFloorAndClearWalls: true);
 			}
 		}
 
-		// 2. Big Landmark Room: higher chance for a battery, rarer chance for an oil canister
-		if (HasLandmark)
+		// 2. Placed landmark rooms: higher chance for a battery, rarer chance for an oil canister
+		foreach (var lm in _placedLandmarks)
 		{
-			Vector3 landmarkCenter = GridToWorld(LandmarkOrigin) + new Vector3(TileSize * 0.5f, 0.0f, TileSize * 0.5f);
-			if (BatteryScene != null && rng.Randf() < LandmarkBatteryChance)
+			if (!lm.IsSurvivalRoom)
 			{
-				float angle = rng.RandfRange(0.0f, Mathf.Tau);
-				float radius = rng.RandfRange(1.2f, 1.95f);
-				Node3D battery = BatteryScene.Instantiate<Node3D>();
-				battery.Name = $"LandmarkBattery_{++batteryCount}";
-				battery.Position = landmarkCenter + new Vector3(Mathf.Cos(angle) * radius, 0.05f, Mathf.Sin(angle) * radius);
-				battery.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), Mathf.DegToRad(90.0f));
-				_tilesRoot.AddChild(battery);
+				Vector3 landmarkCenter = GridToWorld(lm.Origin) + new Vector3(TileSize * 0.5f, 0.0f, TileSize * 0.5f);
+				if (BatteryScene != null && rng.Randf() < LandmarkBatteryChance)
+				{
+					float angle = rng.RandfRange(0.0f, Mathf.Tau);
+					float radius = rng.RandfRange(1.1f, 1.85f);
+					Vector3 desiredPos = landmarkCenter + new Vector3(Mathf.Cos(angle) * radius, 0.14f, Mathf.Sin(angle) * radius);
+					Node3D battery = BatteryScene.Instantiate<Node3D>();
+					battery.Name = $"LandmarkBattery_{++batteryCount}";
+					battery.Position = desiredPos;
+					battery.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), Mathf.DegToRad(90.0f));
+					RegisterSpawnedProp(battery, landmarkCenter, desiredPos, halfHeight: 0.036f, wallClearanceRadius: 0.09f, snapToFloorAndClearWalls: true);
+				}
+				if (OilCanisterScene != null && rng.Randf() < LandmarkOilCanisterChance)
+				{
+					float angle = rng.RandfRange(0.0f, Mathf.Tau);
+					float radius = rng.RandfRange(1.25f, 1.9f);
+					Vector3 desiredPos = landmarkCenter + new Vector3(Mathf.Cos(angle) * radius, 0.20f, Mathf.Sin(angle) * radius);
+					Node3D canister = OilCanisterScene.Instantiate<Node3D>();
+					canister.Name = $"LandmarkOilCanister_{++canisterCount}";
+					canister.Position = desiredPos;
+					canister.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), 0.0f);
+					RegisterSpawnedProp(canister, landmarkCenter, desiredPos, halfHeight: 0.105f, wallClearanceRadius: 0.11f, snapToFloorAndClearWalls: true);
+				}
 			}
-			if (OilCanisterScene != null && rng.Randf() < LandmarkOilCanisterChance)
+			else if (lm.Pivot != null)
 			{
-				float angle = rng.RandfRange(0.0f, Mathf.Tau);
-				float radius = rng.RandfRange(1.35f, 2.0f);
-				Node3D canister = OilCanisterScene.Instantiate<Node3D>();
-				canister.Name = $"LandmarkOilCanister_{++canisterCount}";
-				canister.Position = landmarkCenter + new Vector3(Mathf.Cos(angle) * radius, 0.12f, Mathf.Sin(angle) * radius);
-				canister.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), 0.0f);
-				_tilesRoot.AddChild(canister);
+				Transform3D pivotXform = lm.Pivot.Transform;
+				float yaw = lm.Pivot.Rotation.Y;
+				if (BatteryScene != null && rng.Randf() < LandmarkBatteryChance)
+				{
+					Vector3 pos = pivotXform * new Vector3(2.68f, 0.64f, 2.48f);
+					Node3D battery = BatteryScene.Instantiate<Node3D>();
+					battery.Name = $"SurvivalRoomBattery_{++batteryCount}";
+					battery.Position = pos;
+					battery.Rotation = new Vector3(0.0f, yaw + Mathf.DegToRad(35.0f), Mathf.DegToRad(90.0f));
+					RegisterSpawnedProp(battery, pos, pos, halfHeight: 0.036f, wallClearanceRadius: 0.09f, snapToFloorAndClearWalls: false);
+				}
+				if (OilCanisterScene != null && rng.Randf() < LandmarkOilCanisterChance)
+				{
+					Vector3 pos = pivotXform * new Vector3(2.82f, 0.20f, 1.82f);
+					Node3D canister = OilCanisterScene.Instantiate<Node3D>();
+					canister.Name = $"SurvivalRoomOilCanister_{++canisterCount}";
+					canister.Position = pos;
+					canister.Rotation = new Vector3(0.0f, yaw - Mathf.DegToRad(15.0f), 0.0f);
+					RegisterSpawnedProp(canister, pos, pos, halfHeight: 0.105f, wallClearanceRadius: 0.11f, snapToFloorAndClearWalls: false);
+				}
+			}
+		}
+	}
+
+	// Super-rare probabilistic knife spawns with zero guaranteed spawns anywhere in the catacombs.
+	private void SpawnWorldKnives(Dictionary<Vector2I, DirMask> cells, RandomNumberGenerator rng)
+	{
+		int spawnedCount = 0;
+
+		// 1. Deadends: ultra-rare chance per deadend cell
+		if (DeadendKnifeChance > 0.0f)
+		{
+			foreach (var kvp in cells)
+			{
+				Vector2I cell = kvp.Key;
+				if (cell == SpawnCell || CountBits(kvp.Value) != 1)
+					continue;
+
+				if (rng.Randf() >= DeadendKnifeChance)
+					continue;
+
+				Vector3 tileCenter = GridToWorld(cell);
+				float ox = rng.RandfRange(-0.34f, 0.34f);
+				float oz = rng.RandfRange(-0.34f, 0.34f);
+				SpawnLooseKnife(tileCenter, new Vector3(tileCenter.X + ox, 0.14f, tileCenter.Z + oz), rng, ++spawnedCount);
 			}
 		}
 
-		// 3. Survival Landmark Room: chance for a spare battery and/or oil canister near the shelf
-		if (HasSurvivalLandmark && survivalPivot != null)
+		// 2. Landmark rooms: still super rare, never guaranteed
+		if (LandmarkKnifeChance > 0.0f)
 		{
-			Transform3D pivotXform = survivalPivot.Transform;
-			float yaw = survivalPivot.Rotation.Y;
-			if (BatteryScene != null && rng.Randf() < LandmarkBatteryChance)
+			foreach (var lm in _placedLandmarks)
 			{
-				Node3D battery = BatteryScene.Instantiate<Node3D>();
-				battery.Name = $"SurvivalRoomBattery_{++batteryCount}";
-				battery.Position = pivotXform * new Vector3(2.68f, 0.62f, 2.48f);
-				battery.Rotation = new Vector3(0.0f, yaw + Mathf.DegToRad(35.0f), Mathf.DegToRad(90.0f));
-				_tilesRoot.AddChild(battery);
+				if (rng.Randf() >= LandmarkKnifeChance)
+					continue;
+
+				Vector3 landmarkCenter = GridToWorld(lm.Origin) + new Vector3(TileSize * 0.5f, 0.0f, TileSize * 0.5f);
+				float angle = rng.RandfRange(0.0f, Mathf.Tau);
+				float radius = lm.IsSurvivalRoom ? rng.RandfRange(1.0f, 1.75f) : rng.RandfRange(1.15f, 1.85f);
+				SpawnLooseKnife(landmarkCenter, landmarkCenter + new Vector3(Mathf.Cos(angle) * radius, 0.14f, Mathf.Sin(angle) * radius), rng, ++spawnedCount);
 			}
-			if (OilCanisterScene != null && rng.Randf() < LandmarkOilCanisterChance)
+		}
+	}
+
+	private void SpawnLooseKnife(Vector3 anchorLocalPos, Vector3 localPos, RandomNumberGenerator rng, int index)
+	{
+		Node3D knife = KnifeScene.Instantiate<Node3D>();
+		knife.Name = $"WorldKnife_{index}";
+		knife.Position = localPos;
+		knife.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), Mathf.DegToRad(90.0f));
+		RegisterSpawnedProp(knife, anchorLocalPos, localPos, halfHeight: 0.032f, wallClearanceRadius: 0.15f, snapToFloorAndClearWalls: true);
+	}
+
+	// Scatters chalk sticks, randomized-color spray paint cans, and rare pocket compasses (+Z North).
+	private void SpawnWorldMarkersAndCompass(Dictionary<Vector2I, DirMask> cells, RandomNumberGenerator rng)
+	{
+		Color[] sprayPalette =
+		{
+			new Color(0.92f, 0.22f, 0.16f, 1.0f), // Crimson graffiti red
+			new Color(0.96f, 0.56f, 0.12f, 1.0f), // Safety orange
+			new Color(0.95f, 0.86f, 0.22f, 1.0f), // Street yellow
+			new Color(0.24f, 0.84f, 0.78f, 1.0f), // Cataphile teal
+			new Color(0.92f, 0.92f, 0.94f, 1.0f)  // Stark white
+		};
+
+		int chalkCount = 0;
+		int sprayCount = 0;
+		int compassCount = 0;
+
+		foreach (var kvp in cells)
+		{
+			Vector2I cell = kvp.Key;
+			if (cell == SpawnCell)
+				continue;
+
+			bool isDeadend = CountBits(kvp.Value) == 1;
+			Vector3 tileCenter = GridToWorld(cell);
+			float spread = isDeadend ? 0.32f : 0.40f;
+			float ox = rng.RandfRange(-spread, spread);
+			float oz = rng.RandfRange(-spread, spread);
+
+			if (isDeadend && CompassScene != null && rng.Randf() < DeadendCompassChance)
 			{
-				Node3D canister = OilCanisterScene.Instantiate<Node3D>();
-				canister.Name = $"SurvivalRoomOilCanister_{++canisterCount}";
-				canister.Position = pivotXform * new Vector3(2.82f, 0.12f, 1.82f);
-				canister.Rotation = new Vector3(0.0f, yaw - Mathf.DegToRad(15.0f), 0.0f);
-				_tilesRoot.AddChild(canister);
+				Vector3 desiredPos = new Vector3(tileCenter.X + ox, 0.14f, tileCenter.Z + oz);
+				Node3D compass = CompassScene.Instantiate<Node3D>();
+				compass.Name = $"DeadendCompass_{++compassCount}";
+				compass.Position = desiredPos;
+				compass.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), 0.0f);
+				RegisterSpawnedProp(compass, tileCenter, desiredPos, halfHeight: 0.015f, wallClearanceRadius: 0.08f, snapToFloorAndClearWalls: true);
+				continue;
+			}
+
+			float sprayChance = isDeadend ? WorldSprayPaintChance * 1.8f : WorldSprayPaintChance;
+			if (SprayPaintScene != null && rng.Randf() < sprayChance)
+			{
+				Vector3 desiredPos = new Vector3(tileCenter.X + ox, 0.18f, tileCenter.Z + oz);
+				Node3D spray = SprayPaintScene.Instantiate<Node3D>();
+				spray.Name = $"WorldSprayPaint_{++sprayCount}";
+				spray.Position = desiredPos;
+				bool onSide = rng.Randf() < 0.45f;
+				spray.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), onSide ? Mathf.DegToRad(90.0f) : 0.0f);
+				if (spray is WallMarkerItem marker)
+					marker.PaintColor = sprayPalette[rng.RandiRange(0, sprayPalette.Length - 1)];
+				RegisterSpawnedProp(spray, tileCenter, desiredPos, halfHeight: onSide ? 0.036f : 0.10f, wallClearanceRadius: 0.10f, snapToFloorAndClearWalls: true);
+				continue;
+			}
+
+			float chalkChance = isDeadend ? WorldChalkChance * 1.5f : WorldChalkChance;
+			if (ChalkScene != null && rng.Randf() < chalkChance)
+			{
+				Vector3 desiredPos = new Vector3(tileCenter.X + ox, 0.14f, tileCenter.Z + oz);
+				Node3D chalk = ChalkScene.Instantiate<Node3D>();
+				chalk.Name = $"WorldChalk_{++chalkCount}";
+				chalk.Position = desiredPos;
+				chalk.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), Mathf.DegToRad(90.0f));
+				RegisterSpawnedProp(chalk, tileCenter, desiredPos, halfHeight: 0.016f, wallClearanceRadius: 0.08f, snapToFloorAndClearWalls: true);
+			}
+		}
+
+		// Landmark rooms: occasional spray paint can and rare compass
+		foreach (var lm in _placedLandmarks)
+		{
+			Vector3 landmarkCenter = GridToWorld(lm.Origin) + new Vector3(TileSize * 0.5f, 0.0f, TileSize * 0.5f);
+
+			if (SprayPaintScene != null && rng.Randf() < LandmarkSprayPaintChance)
+			{
+				float angle = rng.RandfRange(0.0f, Mathf.Tau);
+				float radius = rng.RandfRange(1.1f, 1.85f);
+				Vector3 desiredPos = landmarkCenter + new Vector3(Mathf.Cos(angle) * radius, 0.18f, Mathf.Sin(angle) * radius);
+				Node3D spray = SprayPaintScene.Instantiate<Node3D>();
+				spray.Name = $"LandmarkSprayPaint_{++sprayCount}";
+				spray.Position = desiredPos;
+				spray.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), 0.0f);
+				if (spray is WallMarkerItem marker)
+					marker.PaintColor = sprayPalette[rng.RandiRange(0, sprayPalette.Length - 1)];
+				RegisterSpawnedProp(spray, landmarkCenter, desiredPos, halfHeight: 0.10f, wallClearanceRadius: 0.10f, snapToFloorAndClearWalls: true);
+			}
+
+			if (CompassScene != null && rng.Randf() < LandmarkCompassChance)
+			{
+				float angle = rng.RandfRange(0.0f, Mathf.Tau);
+				float radius = rng.RandfRange(1.0f, 1.75f);
+				Vector3 desiredPos = landmarkCenter + new Vector3(Mathf.Cos(angle) * radius, 0.14f, Mathf.Sin(angle) * radius);
+				Node3D compass = CompassScene.Instantiate<Node3D>();
+				compass.Name = $"LandmarkCompass_{++compassCount}";
+				compass.Position = desiredPos;
+				compass.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), 0.0f);
+				RegisterSpawnedProp(compass, landmarkCenter, desiredPos, halfHeight: 0.015f, wallClearanceRadius: 0.08f, snapToFloorAndClearWalls: true);
 			}
 		}
 	}
@@ -998,23 +1402,297 @@ public partial class CatacombGenerator : Node3D
 			if (rng.Randf() >= chance)
 				continue;
 
-			bool pickWater = WaterConsumableScene != null && (FoodConsumableScene == null || rng.Randf() < 0.5f);
-			PackedScene scene = pickWater ? WaterConsumableScene : FoodConsumableScene;
+			float roll = rng.Randf();
+			PackedScene scene;
+			string prefix;
+			float halfHeight;
+			float wallClearance;
+			if (BandageScene != null && (roll < 0.24f || (FoodConsumableScene == null && WaterConsumableScene == null)))
+			{
+				scene = BandageScene;
+				prefix = "WorldBandage";
+				halfHeight = 0.045f;
+				wallClearance = 0.09f;
+			}
+			else if (WaterConsumableScene != null && (FoodConsumableScene == null || roll < 0.62f))
+			{
+				scene = WaterConsumableScene;
+				prefix = "WorldWater";
+				halfHeight = 0.11f;
+				wallClearance = 0.09f;
+			}
+			else
+			{
+				scene = FoodConsumableScene;
+				prefix = "WorldFood";
+				halfHeight = 0.036f;
+				wallClearance = 0.12f;
+			}
 			if (scene == null)
 				continue;
 
-			float spread = _crawlspaceCells.Contains(cell) ? 0.35f : (CountBits(kvp.Value) >= 3 ? 0.72f : 0.48f);
+			float spread = _crawlspaceCells.Contains(cell) ? 0.28f : (CountBits(kvp.Value) >= 3 ? 0.60f : 0.36f);
 			Vector3 tileCenter = GridToWorld(cell);
 			float ox = rng.RandfRange(-spread, spread);
 			float oz = rng.RandfRange(-spread, spread);
-			float restY = pickWater ? 0.14f : 0.09f;
+			Vector3 desiredPos = new Vector3(tileCenter.X + ox, halfHeight + 0.12f, tileCenter.Z + oz);
 
 			Node3D item = scene.Instantiate<Node3D>();
-			item.Name = pickWater ? $"WorldWater_{++spawnedCount}" : $"WorldFood_{++spawnedCount}";
-			item.Position = new Vector3(tileCenter.X + ox, restY, tileCenter.Z + oz);
+			item.Name = $"{prefix}_{++spawnedCount}";
+			item.Position = desiredPos;
 			item.Rotation = new Vector3(0.0f, rng.RandfRange(0.0f, Mathf.Tau), 0.0f);
-			_tilesRoot.AddChild(item);
+			RegisterSpawnedProp(item, tileCenter, desiredPos, halfHeight, wallClearance, snapToFloorAndClearWalls: true);
 		}
+	}
+
+	// Freezes newly spawned physics props until Jolt registers static GLB colliders, then snaps them
+	// cleanly onto the floor and clear of corridor walls.
+	private void RegisterSpawnedProp(
+		Node3D item,
+		Vector3 anchorLocalPos,
+		Vector3 desiredLocalPos,
+		float halfHeight,
+		float wallClearanceRadius,
+		bool snapToFloorAndClearWalls)
+	{
+		if (item is RigidBody3D rb)
+		{
+			rb.Freeze = true;
+			rb.ContinuousCd = false;
+			rb.LinearVelocity = Vector3.Zero;
+			rb.AngularVelocity = Vector3.Zero;
+			_trackedWorldProps.Add(rb);
+		}
+
+		_tilesRoot.AddChild(item);
+		_pendingProps.Add(new PendingPropPlacement(
+			item,
+			anchorLocalPos,
+			desiredLocalPos,
+			halfHeight,
+			wallClearanceRadius,
+			snapToFloorAndClearWalls));
+	}
+
+	private void FinalizeSpawnedProps()
+	{
+		if (_pendingProps.Count == 0)
+			return;
+
+		PhysicsDirectSpaceState3D spaceState = GetWorld3D()?.DirectSpaceState;
+		var excludeRids = new Godot.Collections.Array<Rid>();
+		foreach (var prop in _pendingProps)
+		{
+			if (prop.Item is CollisionObject3D colObj && IsInstanceValid(colObj))
+			{
+				excludeRids.Add(colObj.GetRid());
+			}
+		}
+
+		Node3D player = null;
+		if (PlayerPath != null && !PlayerPath.IsEmpty)
+		{
+			player = GetNodeOrNull<Node3D>(PlayerPath);
+		}
+		player ??= GetParent()?.GetNodeOrNull<Node3D>("Player3d");
+		if (player is CollisionObject3D playerCol && IsInstanceValid(playerCol))
+		{
+			excludeRids.Add(playerCol.GetRid());
+		}
+
+		foreach (var prop in _pendingProps)
+		{
+			if (prop.Item == null || !IsInstanceValid(prop.Item))
+				continue;
+
+			if (spaceState != null)
+			{
+				if (prop.SnapToFloorAndClearWalls)
+				{
+					Vector3 anchorWorld = GlobalPosition + prop.AnchorLocalPos;
+					Vector3 desiredWorld = GlobalPosition + prop.DesiredLocalPos;
+					if (TryFindSafeFloorPosition(
+						spaceState,
+						excludeRids,
+						anchorWorld,
+						desiredWorld,
+						prop.HalfHeight,
+						prop.WallClearanceRadius,
+						out Vector3 safeWorld))
+					{
+						prop.Item.GlobalPosition = safeWorld;
+					}
+				}
+				else
+				{
+					// Shelf/bed items: snap onto the exact top surface below them so they never clip through
+					Vector3 curWorld = prop.Item.GlobalPosition;
+					var downQuery = PhysicsRayQueryParameters3D.Create(
+						curWorld + new Vector3(0.0f, 0.25f, 0.0f),
+						curWorld + new Vector3(0.0f, -0.35f, 0.0f),
+						1u,
+						excludeRids);
+					downQuery.CollideWithAreas = false;
+					downQuery.CollideWithBodies = true;
+					downQuery.HitFromInside = true;
+					var downHit = spaceState.IntersectRay(downQuery);
+					if (downHit.Count > 0)
+					{
+						Vector3 hitPos = (Vector3)downHit["position"];
+						Vector3 hitNormal = (Vector3)downHit["normal"];
+						if (hitNormal.Y >= 0.70f)
+						{
+							prop.Item.GlobalPosition = new Vector3(curWorld.X, hitPos.Y + prop.HalfHeight + 0.02f, curWorld.Z);
+						}
+					}
+				}
+			}
+
+			if (prop.Item is RigidBody3D rb)
+			{
+				PhysicsServer3D.BodySetState(rb.GetRid(), PhysicsServer3D.BodyState.Transform, rb.GlobalTransform);
+				rb.LinearVelocity = Vector3.Zero;
+				rb.AngularVelocity = Vector3.Zero;
+				rb.Freeze = false;
+			}
+		}
+
+		_pendingProps.Clear();
+		if (EnableSpatialChunks)
+			RefreshChunksAndPropsImmediate();
+		else
+			UpdateChunkProps();
+	}
+
+	// Probes the desired XZ point, then tighter fallback offsets toward the guaranteed-walkable tile anchor,
+	// verifying line-of-sight from the anchor, a flat static floor hit, and radial wall clearance.
+	private static bool TryFindSafeFloorPosition(
+		PhysicsDirectSpaceState3D spaceState,
+		Godot.Collections.Array<Rid> excludeRids,
+		Vector3 anchorWorld,
+		Vector3 desiredWorld,
+		float halfHeight,
+		float wallClearanceRadius,
+		out Vector3 safeWorldPos)
+	{
+		float anchorFloorY = anchorWorld.Y + 0.0625f;
+		var anchorFloorQuery = PhysicsRayQueryParameters3D.Create(
+			new Vector3(anchorWorld.X, anchorWorld.Y + 0.75f, anchorWorld.Z),
+			new Vector3(anchorWorld.X, anchorWorld.Y - 0.50f, anchorWorld.Z),
+			1u,
+			excludeRids);
+		anchorFloorQuery.CollideWithAreas = false;
+		anchorFloorQuery.CollideWithBodies = true;
+		anchorFloorQuery.HitFromInside = true;
+		var anchorHit = spaceState.IntersectRay(anchorFloorQuery);
+		if (anchorHit.Count > 0)
+		{
+			anchorFloorY = ((Vector3)anchorHit["position"]).Y;
+		}
+
+		Vector2 anchorXz = new Vector2(anchorWorld.X, anchorWorld.Z);
+		Vector2 desiredXz = new Vector2(desiredWorld.X, desiredWorld.Z);
+		Vector2 deltaXz = desiredXz - anchorXz;
+
+		Vector2[] candidates =
+		{
+			desiredXz,
+			anchorXz + deltaXz * 0.60f,
+			anchorXz + deltaXz * 0.30f,
+			anchorXz + new Vector2(0.22f, 0.0f),
+			anchorXz + new Vector2(-0.22f, 0.0f),
+			anchorXz + new Vector2(0.0f, 0.22f),
+			anchorXz + new Vector2(0.0f, -0.22f),
+			anchorXz
+		};
+
+		float losProbeY = anchorFloorY + Mathf.Max(0.18f, halfHeight + 0.12f);
+		float wallClearance = wallClearanceRadius + 0.10f;
+
+		for (int i = 0; i < candidates.Length; i++)
+		{
+			Vector2 cand = candidates[i];
+			Vector2 toCand = cand - anchorXz;
+			float dist = toCand.Length();
+
+			// 1. Ensure the candidate is on the walkable side of walls (clear path from tile center)
+			if (dist > 0.03f)
+			{
+				Vector2 dir = toCand / dist;
+				Vector2 extended = cand + dir * (wallClearanceRadius + 0.08f);
+				var losQuery = PhysicsRayQueryParameters3D.Create(
+					new Vector3(anchorXz.X, losProbeY, anchorXz.Y),
+					new Vector3(extended.X, losProbeY, extended.Y),
+					1u,
+					excludeRids);
+				losQuery.CollideWithAreas = false;
+				losQuery.CollideWithBodies = true;
+				losQuery.HitFromInside = true;
+				if (spaceState.IntersectRay(losQuery).Count > 0)
+					continue;
+			}
+
+			// 2. Confirm a solid, flat floor directly underneath the candidate
+			var floorQuery = PhysicsRayQueryParameters3D.Create(
+				new Vector3(cand.X, anchorFloorY + 0.65f, cand.Y),
+				new Vector3(cand.X, anchorFloorY - 0.55f, cand.Y),
+				1u,
+				excludeRids);
+			floorQuery.CollideWithAreas = false;
+			floorQuery.CollideWithBodies = true;
+			floorQuery.HitFromInside = true;
+			var floorHit = spaceState.IntersectRay(floorQuery);
+			if (floorHit.Count == 0)
+				continue;
+
+			Vector3 hitPos = (Vector3)floorHit["position"];
+			Vector3 hitNormal = (Vector3)floorHit["normal"];
+			if (hitNormal.Y < 0.65f || Mathf.Abs(hitPos.Y - anchorFloorY) > 0.35f)
+				continue;
+
+			// 3. Check radial clearance around the item so it never clips into corridor walls or rubble
+			float clearanceY = hitPos.Y + Mathf.Max(0.12f, halfHeight + 0.06f);
+			if (i < candidates.Length - 1 && !HasWallClearance(spaceState, excludeRids, new Vector3(cand.X, clearanceY, cand.Y), wallClearance))
+				continue;
+
+			safeWorldPos = new Vector3(cand.X, hitPos.Y + halfHeight + 0.025f, cand.Y);
+			return true;
+		}
+
+		safeWorldPos = new Vector3(anchorWorld.X, anchorFloorY + halfHeight + 0.025f, anchorWorld.Z);
+		return true;
+	}
+
+	private static bool HasWallClearance(
+		PhysicsDirectSpaceState3D spaceState,
+		Godot.Collections.Array<Rid> excludeRids,
+		Vector3 origin,
+		float radius)
+	{
+		const float diag = 0.70710678f;
+		Vector3[] dirs =
+		{
+			new Vector3(1.0f, 0.0f, 0.0f),
+			new Vector3(-1.0f, 0.0f, 0.0f),
+			new Vector3(0.0f, 0.0f, 1.0f),
+			new Vector3(0.0f, 0.0f, -1.0f),
+			new Vector3(diag, 0.0f, diag),
+			new Vector3(-diag, 0.0f, diag),
+			new Vector3(diag, 0.0f, -diag),
+			new Vector3(-diag, 0.0f, -diag)
+		};
+
+		for (int i = 0; i < dirs.Length; i++)
+		{
+			var query = PhysicsRayQueryParameters3D.Create(origin, origin + dirs[i] * radius, 1u, excludeRids);
+			query.CollideWithAreas = false;
+			query.CollideWithBodies = true;
+			query.HitFromInside = true;
+			if (spaceState.IntersectRay(query).Count > 0)
+				return false;
+		}
+
+		return true;
 	}
 
 	private void PlacePlayerAtSpawn()
@@ -1033,6 +1711,7 @@ public partial class CatacombGenerator : Node3D
 			return;
 		}
 
+		_cachedPlayer = player;
 		Vector3 spawnWorldPos = GlobalPosition + GridToWorld(SpawnCell) + new Vector3(0.0f, PlayerSpawnHeight, 0.0f);
 		if (player is Player3d playerController)
 		{
@@ -1042,6 +1721,8 @@ public partial class CatacombGenerator : Node3D
 		{
 			player.GlobalPosition = spawnWorldPos;
 		}
+
+		RefreshChunksAndPropsImmediate();
 	}
 
 	private void BuildWalkableGraph(Dictionary<Vector2I, DirMask> cells, List<LandmarkEntrance> landmarkEntrances)
@@ -1052,13 +1733,9 @@ public partial class CatacombGenerator : Node3D
 			_walkableGraph[kvp.Key] = kvp.Value;
 		}
 
-		if (HasLandmark)
+		foreach (var lm in _placedLandmarks)
 		{
-			Connect2x2LandmarkInterior(LandmarkOrigin);
-		}
-		if (HasSurvivalLandmark)
-		{
-			Connect2x2LandmarkInterior(SurvivalLandmarkOrigin);
+			Connect2x2LandmarkInterior(lm.Origin);
 		}
 
 		// Stitch every 2x2 landmark's exterior doorways into the corridor graph
@@ -1085,23 +1762,273 @@ public partial class CatacombGenerator : Node3D
 		_walkableGraph[se] = DirMask.West | DirMask.North;
 	}
 
-	private void SpawnLandmarkNpcEntity()
+	private void SpawnLandmarkNpcEntity(Vector2I landmarkOrigin, RandomNumberGenerator rng, int index = 1, NpcFaction faction = NpcFaction.None)
 	{
-		Node3D npc = LandmarkNpcScene.Instantiate<Node3D>();
-		npc.Name = "LandmarkNoiseInvestigator";
-		Vector3 homePos = GetLandmarkCenterWorld() + new Vector3(0.0f, 0.1f, 0.0f);
-		npc.Position = homePos - GlobalPosition;
-		_tilesRoot.AddChild(npc);
+		PackedScene sceneToSpawn = SurvivalNpcScene ?? LandmarkNpcScene;
+		if (sceneToSpawn == null)
+			return;
 
-		if (npc is NoiseInvestigator investigator)
+		if (faction == NpcFaction.None)
 		{
-			investigator.Initialize(this, homePos);
+			NpcFaction[] factions = { NpcFaction.Cultist, NpcFaction.Cataphile, NpcFaction.Police };
+			faction = factions[rng.RandiRange(0, factions.Length - 1)];
 		}
+
+		Vector3 homePos = GetLandmarkCenterWorld(landmarkOrigin) + new Vector3(0.0f, 0.1f, 0.0f);
+		int squadSize = faction switch
+		{
+			NpcFaction.Cultist => rng.RandiRange(2, 3),
+			NpcFaction.Cataphile => rng.RandiRange(2, 3),
+			NpcFaction.Police => 2,
+			_ => 1
+		};
+
+		SpawnFactionSquad(sceneToSpawn, faction, homePos, squadSize, rng, $"Landmark_{index}_{faction}");
+	}
+
+	private void SpawnRoamingCataphileGroup(Dictionary<Vector2I, DirMask> cells, RandomNumberGenerator rng)
+	{
+		PackedScene sceneToSpawn = SurvivalNpcScene ?? LandmarkNpcScene;
+		if (sceneToSpawn == null)
+			return;
+
+		Vector3 spawnWorld = GlobalPosition + GridToWorld(SpawnCell);
+		var candidates = new List<Vector2I>();
+		foreach (var kvp in cells)
+		{
+			Vector2I cell = kvp.Key;
+			if (cell == SpawnCell || _crawlspaceCells.Contains(cell))
+				continue;
+			if (CountBits(kvp.Value) < 2)
+				continue;
+
+			Vector3 cellWorld = GlobalPosition + GridToWorld(cell);
+			if (cellWorld.DistanceTo(spawnWorld) >= TileSize * 3.0f)
+			{
+				candidates.Add(cell);
+			}
+		}
+
+		if (candidates.Count == 0)
+			return;
+
+		Vector2I chosenCell = candidates[rng.RandiRange(0, candidates.Count - 1)];
+		Vector3 homePos = GlobalPosition + GridToWorld(chosenCell) + new Vector3(0.0f, 0.1f, 0.0f);
+		SpawnFactionSquad(sceneToSpawn, NpcFaction.Cataphile, homePos, squadSize: 2, rng, "Roaming_Cataphile");
+	}
+
+	private void SpawnFactionSquad(PackedScene sceneToSpawn, NpcFaction faction, Vector3 homePos, int squadSize, RandomNumberGenerator rng, string namePrefix)
+	{
+		NpcSquad squad = NpcFactionCoordinator.CreateSquad(faction, homePos);
+		NoiseInvestigator.NpcArchetype[] allArchetypes =
+		{
+			NoiseInvestigator.NpcArchetype.Stalker,
+			NoiseInvestigator.NpcArchetype.Scavenger,
+			NoiseInvestigator.NpcArchetype.Timid,
+			NoiseInvestigator.NpcArchetype.Hunter
+		};
+
+		float spawnRadius = squadSize > 1 ? 0.85f : 0.0f;
+		for (int i = 0; i < squadSize; i++)
+		{
+			NoiseInvestigator.NpcArchetype chosenArchetype = allArchetypes[rng.RandiRange(0, allArchetypes.Length - 1)];
+			Node3D npc = sceneToSpawn.Instantiate<Node3D>();
+			npc.Name = $"{namePrefix}_{chosenArchetype}_{i + 1}";
+
+			float angle = (Mathf.Tau / Mathf.Max(1, squadSize)) * i;
+			Vector3 memberOffset = new Vector3(Mathf.Cos(angle) * spawnRadius, 0.0f, Mathf.Sin(angle) * spawnRadius);
+			Vector3 memberPos = homePos + memberOffset;
+			npc.Position = memberPos - GlobalPosition;
+
+			if (npc is NoiseInvestigator investigator)
+			{
+				// Set Faction, SquadId, and EnemyType before AddChild so _Ready() layers archetype on top of faction
+				investigator.Faction = faction;
+				investigator.SquadId = squad.SquadId;
+				investigator.EnemyType = chosenArchetype;
+				investigator.Initialize(this, homePos);
+			}
+
+			_tilesRoot.AddChild(npc);
+		}
+	}
+
+	// Picks a random walkable tile in the catacombs for AI patrol and scavenging routes.
+	// When includeCrawlspaces is true, low crawlspace tunnels are included so crouching/prone AI can forage them.
+	public Vector3 GetRandomWalkablePoint(Vector3 avoidNear, float minDistance = 0.0f, bool includeCrawlspaces = false)
+	{
+		if (_walkableGraph.Count == 0)
+			return avoidNear;
+
+		var preferred = new List<Vector3>();
+		var fallback = new List<Vector3>();
+		float minDistSq = minDistance * minDistance;
+
+		foreach (Vector2I cell in _walkableGraph.Keys)
+		{
+			if (!includeCrawlspaces && _crawlspaceCells.Contains(cell))
+				continue;
+
+			Vector3 worldPos = GlobalPosition + GridToWorld(cell);
+			fallback.Add(worldPos);
+			if (worldPos.DistanceSquaredTo(avoidNear) >= minDistSq)
+			{
+				preferred.Add(worldPos);
+			}
+		}
+
+		var pool = preferred.Count > 0 ? preferred : fallback;
+		if (pool.Count == 0)
+			return avoidNear;
+
+		var rng = new RandomNumberGenerator();
+		rng.Randomize();
+		return pool[rng.RandiRange(0, pool.Count - 1)];
+	}
+
+	// Picks a walkable corridor cell far away from threatWorld for fleeing NPCs.
+	public Vector3 GetFleePointAwayFrom(Vector3 fromWorld, Vector3 threatWorld, float minDistance = 10.0f, bool includeCrawlspaces = true)
+	{
+		if (_walkableGraph.Count == 0)
+			return fromWorld;
+
+		Vector3 awayDir = fromWorld - threatWorld;
+		awayDir.Y = 0.0f;
+		if (awayDir.LengthSquared() > 0.001f)
+			awayDir = awayDir.Normalized();
+
+		var scored = new List<(Vector3 Pos, float Score)>();
+		foreach (Vector2I cell in _walkableGraph.Keys)
+		{
+			if (!includeCrawlspaces && _crawlspaceCells.Contains(cell))
+				continue;
+
+			Vector3 worldPos = GlobalPosition + GridToWorld(cell);
+			float distThreat = worldPos.DistanceTo(threatWorld);
+			float distSelf = worldPos.DistanceTo(fromWorld);
+			if (distSelf < 2.5f)
+				continue;
+
+			Vector3 toCell = worldPos - fromWorld;
+			toCell.Y = 0.0f;
+			float dirBonus = (awayDir.LengthSquared() > 0.001f && toCell.LengthSquared() > 0.001f)
+				? toCell.Normalized().Dot(awayDir) * 6.0f
+				: 0.0f;
+			float score = distThreat + dirBonus + (distThreat >= minDistance ? 4.0f : 0.0f);
+			scored.Add((worldPos, score));
+		}
+
+		if (scored.Count == 0)
+			return fromWorld;
+
+		scored.Sort((a, b) => b.Score.CompareTo(a.Score));
+		int topCount = Mathf.Min(4, scored.Count);
+		var rng = new RandomNumberGenerator();
+		rng.Randomize();
+		return scored[rng.RandiRange(0, topCount - 1)].Pos;
+	}
+
+	// Picks a sheltered hiding spot (crawlspaces, dead-ends, or dark L-corners) away from threatWorld
+	// and tucks the target point into a closed-wall corner inside that tile.
+	public Vector3 GetHidingSpotAwayFrom(Vector3 fromWorld, Vector3 threatWorld, float minThreatDistance = 4.5f, float maxSearchDistance = 22.0f)
+	{
+		if (_walkableGraph.Count == 0)
+			return fromWorld;
+
+		Vector3 awayDir = fromWorld - threatWorld;
+		awayDir.Y = 0.0f;
+		if (awayDir.LengthSquared() > 0.001f)
+			awayDir = awayDir.Normalized();
+
+		var scored = new List<(Vector3 Pos, float Score)>();
+		foreach (var kvp in _walkableGraph)
+		{
+			Vector2I cell = kvp.Key;
+			DirMask mask = kvp.Value;
+			Vector3 cellCenter = GlobalPosition + GridToWorld(cell);
+
+			float distThreat = cellCenter.DistanceTo(threatWorld);
+			float distSelf = cellCenter.DistanceTo(fromWorld);
+			if (distThreat < 2.5f || distSelf > maxSearchDistance)
+				continue;
+
+			bool isCrawlspace = _crawlspaceCells.Contains(cell);
+			int openings = CountBits(mask);
+			bool isDeadEnd = openings == 1;
+			bool isStraight = mask == (DirMask.North | DirMask.South) || mask == (DirMask.East | DirMask.West);
+			bool isCorner = openings == 2 && !isStraight;
+
+			float shelterBonus = 0.0f;
+			if (isCrawlspace)
+				shelterBonus += 14.0f;
+			if (isDeadEnd)
+				shelterBonus += 11.0f;
+			else if (isCorner)
+				shelterBonus += 6.5f;
+			else if (openings == 2)
+				shelterBonus += 1.5f;
+			else if (openings >= 3)
+				shelterBonus -= 2.0f;
+
+			Vector3 toCell = cellCenter - fromWorld;
+			toCell.Y = 0.0f;
+			float dirBonus = (awayDir.LengthSquared() > 0.001f && toCell.LengthSquared() > 0.001f)
+				? toCell.Normalized().Dot(awayDir) * 3.5f
+				: 0.0f;
+
+			float distanceScore = Mathf.Min(distThreat, 18.0f) * 0.9f
+				+ (distThreat >= minThreatDistance ? 4.5f : -5.0f)
+				- distSelf * 0.45f;
+
+			Vector3 tuckedPos = ComputeDarkCornerOffset(cellCenter, mask, threatWorld, isCrawlspace);
+			scored.Add((tuckedPos, shelterBonus + distanceScore + dirBonus));
+		}
+
+		if (scored.Count == 0)
+			return GetFleePointAwayFrom(fromWorld, threatWorld, minThreatDistance, includeCrawlspaces: true);
+
+		scored.Sort((a, b) => b.Score.CompareTo(a.Score));
+		int topCount = Mathf.Min(3, scored.Count);
+		var rng = new RandomNumberGenerator();
+		rng.Randomize();
+		return scored[rng.RandiRange(0, topCount - 1)].Pos;
+	}
+
+	private Vector3 ComputeDarkCornerOffset(Vector3 cellCenter, DirMask openMask, Vector3 threatWorld, bool isCrawlspace)
+	{
+		bool northClosed = (openMask & DirMask.North) == 0;
+		bool southClosed = (openMask & DirMask.South) == 0;
+		bool eastClosed = (openMask & DirMask.East) == 0;
+		bool westClosed = (openMask & DirMask.West) == 0;
+
+		float ox = 0.0f;
+		if (westClosed && !eastClosed)
+			ox = -1.0f;
+		else if (eastClosed && !westClosed)
+			ox = 1.0f;
+		else if (westClosed && eastClosed)
+			ox = threatWorld.X > cellCenter.X ? -1.0f : 1.0f;
+
+		float oz = 0.0f;
+		if (northClosed && !southClosed)
+			oz = -1.0f;
+		else if (southClosed && !northClosed)
+			oz = 1.0f;
+		else if (northClosed && southClosed)
+			oz = threatWorld.Z > cellCenter.Z ? -1.0f : 1.0f;
+
+		float tuckDist = isCrawlspace ? TileSize * 0.14f : TileSize * 0.27f;
+		return cellCenter + new Vector3(ox * tuckDist, 0.0f, oz * tuckDist);
 	}
 
 	public Vector3 GetLandmarkCenterWorld()
 	{
-		return GlobalPosition + GridToWorld(LandmarkOrigin) + new Vector3(TileSize * 0.5f, 0.0f, TileSize * 0.5f);
+		return GetLandmarkCenterWorld(LandmarkOrigin);
+	}
+
+	public Vector3 GetLandmarkCenterWorld(Vector2I origin)
+	{
+		return GlobalPosition + GridToWorld(origin) + new Vector3(TileSize * 0.5f, 0.0f, TileSize * 0.5f);
 	}
 
 	public Vector2I WorldToGrid(Vector3 worldPos)
@@ -1121,7 +2048,7 @@ public partial class CatacombGenerator : Node3D
 	// Picks up to maxPoints nearby walkable corridor cells within maxTileSteps of centerWorld
 	// so the NPC can actively sweep adjacent hallways after reaching a disturbance.
 	// When preferredDir is non-zero, cells lying forward along that travel direction are prioritized first.
-	public List<Vector3> GetNearbySearchPoints(Vector3 centerWorld, int maxPoints, int maxTileSteps = 2, Vector3 preferredDir = default)
+	public List<Vector3> GetNearbySearchPoints(Vector3 centerWorld, int maxPoints, int maxTileSteps = 2, Vector3 preferredDir = default, bool includeCrawlspaces = false)
 	{
 		var results = new List<Vector3>();
 		if (_walkableGraph.Count == 0 || maxPoints <= 0)
@@ -1146,7 +2073,7 @@ public partial class CatacombGenerator : Node3D
 					continue;
 
 				Vector2I next = curr + d.Offset;
-				if (!_walkableGraph.ContainsKey(next) || visited.Contains(next) || _crawlspaceCells.Contains(next))
+				if (!_walkableGraph.ContainsKey(next) || visited.Contains(next) || (!includeCrawlspaces && _crawlspaceCells.Contains(next)))
 					continue;
 
 				visited.Add(next);
@@ -1205,10 +2132,12 @@ public partial class CatacombGenerator : Node3D
 
 	public bool IsCrawlspaceCell(Vector2I cell) => _crawlspaceCells.Contains(cell);
 
+	public bool IsCrawlspaceWorldPos(Vector3 worldPos) => _crawlspaceCells.Contains(WorldToGrid(worldPos));
+
 	// Shortest corridor waypoint path between two world positions using BFS over the generated tile graph.
-	// Prefers standing-height corridors over crawlspaces when a full-height route exists, and keeps
-	// turn-cell centers so NPCs never cut across inner 90-degree corners or doorway jambs.
-	public List<Vector3> FindCorridorPath(Vector3 fromWorld, Vector3 toWorld)
+	// When allowCrawlspaces is true, routes straight through crawlspaces for faster chases/scavenging;
+	// otherwise prefers standing-height corridors and falls back to crawlspaces if no standing route exists.
+	public List<Vector3> FindCorridorPath(Vector3 fromWorld, Vector3 toWorld, bool allowCrawlspaces = false)
 	{
 		var waypoints = new List<Vector3>();
 		if (_walkableGraph.Count == 0)
@@ -1227,8 +2156,13 @@ public partial class CatacombGenerator : Node3D
 			return waypoints;
 		}
 
-		// Try a standing-only route first; fall back to allowing crawlspaces only if no standing route exists
-		if (!RunCorridorBfs(startCell, goalCell, avoidCrawlspaces: true, out var cameFrom) &&
+		Dictionary<Vector2I, Vector2I> cameFrom;
+		if (allowCrawlspaces)
+		{
+			if (!RunCorridorBfs(startCell, goalCell, avoidCrawlspaces: false, out cameFrom))
+				return waypoints;
+		}
+		else if (!RunCorridorBfs(startCell, goalCell, avoidCrawlspaces: true, out cameFrom) &&
 			!RunCorridorBfs(startCell, goalCell, avoidCrawlspaces: false, out cameFrom))
 		{
 			return waypoints;
@@ -1380,10 +2314,16 @@ public partial class CatacombGenerator : Node3D
 		TinCanScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/tin_can.tscn");
 		FoodConsumableScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/food_ration.tscn");
 		WaterConsumableScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/water_bottle.tscn");
+		BandageScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/bandage.tscn");
 		OilLanternScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/oil_lantern.tscn");
 		BatteryScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/battery.tscn");
 		OilCanisterScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/oil_canister.tscn");
+		KnifeScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/knife.tscn");
+		ChalkScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/chalk.tscn");
+		SprayPaintScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/spray_paint.tscn");
+		CompassScene ??= GD.Load<PackedScene>("res://Scenes/Entity/Items/compass.tscn");
 		LandmarkNpcScene ??= GD.Load<PackedScene>("res://Scenes/Entity/NPC/noise_investigator.tscn");
+		SurvivalNpcScene ??= GD.Load<PackedScene>("res://Scenes/Entity/NPC/survival_investigator.tscn");
 	}
 
 	// Modular GLB corridors are hollow single-sided shells, so force double-sided shadow casting
@@ -1399,6 +2339,310 @@ public partial class CatacombGenerator : Node3D
 		for (int i = 0; i < childCount; i++)
 		{
 			EnableDoubleSidedShadows(root.GetChild(i));
+		}
+	}
+
+	// Attaches a lightweight cached closed-wall quad occluder (4-12 triangles per tile) instead of
+	// rasterizing thousands of raw GLB triangles on the CPU occlusion buffer.
+	private void AttachTileWallOccluder(Node3D tileInstance, DirMask openMask, int rotSteps)
+	{
+		if (!EnableOcclusionCulling || tileInstance == null)
+			return;
+
+		if (!_tileWallOccluderCache.TryGetValue(openMask, out ArrayOccluder3D occluder))
+		{
+			occluder = BuildClosedWallOccluder(openMask);
+			_tileWallOccluderCache[openMask] = occluder;
+		}
+
+		if (occluder == null)
+			return;
+
+		// Counter-rotate by the tile's Y rotation so world-aligned openMask walls stay exact
+		tileInstance.AddChild(new OccluderInstance3D
+		{
+			Name = "TileWallOccluder",
+			Occluder = occluder,
+			Rotation = new Vector3(0.0f, -rotSteps * Mathf.Pi * 0.5f, 0.0f)
+		});
+	}
+
+	private void AttachLandmarkOccluder(Node3D landmarkPivot)
+	{
+		if (!EnableOcclusionCulling || landmarkPivot == null)
+			return;
+
+		_landmarkWallOccluder ??= BuildLandmarkWallOccluder();
+		if (_landmarkWallOccluder == null)
+			return;
+
+		landmarkPivot.AddChild(new OccluderInstance3D
+		{
+			Name = "LandmarkWallOccluder",
+			Occluder = _landmarkWallOccluder
+		});
+	}
+
+	private ArrayOccluder3D BuildClosedWallOccluder(DirMask openMask)
+	{
+		var vertices = new List<Vector3>(16);
+		var indices = new List<int>(48);
+
+		float halfW = TileSize * 0.5f - 0.14f;
+		float wallPos = TileSize * 0.5f - 0.10f;
+		const float yMin = 0.05f;
+		const float yMax = 2.25f;
+
+		if ((openMask & DirMask.North) == 0)
+			AddDoubleSidedWallQuad(vertices, indices, new Vector3(-halfW, yMin, -wallPos), new Vector3(halfW, yMin, -wallPos), yMax);
+		if ((openMask & DirMask.South) == 0)
+			AddDoubleSidedWallQuad(vertices, indices, new Vector3(-halfW, yMin, wallPos), new Vector3(halfW, yMin, wallPos), yMax);
+		if ((openMask & DirMask.East) == 0)
+			AddDoubleSidedWallQuad(vertices, indices, new Vector3(wallPos, yMin, -halfW), new Vector3(wallPos, yMin, halfW), yMax);
+		if ((openMask & DirMask.West) == 0)
+			AddDoubleSidedWallQuad(vertices, indices, new Vector3(-wallPos, yMin, -halfW), new Vector3(-wallPos, yMin, halfW), yMax);
+
+		if (vertices.Count == 0)
+			return null;
+
+		var occluder = new ArrayOccluder3D();
+		occluder.SetArrays(vertices.ToArray(), indices.ToArray());
+		return occluder;
+	}
+
+	// 2x2 landmark exterior walls in pivot-local space (rot=0): open at NW West and NE North, closed on all 6 other edges.
+	private ArrayOccluder3D BuildLandmarkWallOccluder()
+	{
+		var vertices = new List<Vector3>(24);
+		var indices = new List<int>(72);
+
+		float halfTile = TileSize * 0.5f;
+		float outer = TileSize - 0.10f;
+		float halfSeg = TileSize * 0.5f - 0.14f;
+		const float yMin = 0.05f;
+		const float yMax = 2.35f;
+
+		// NW (0,0) North wall
+		AddDoubleSidedWallQuad(vertices, indices, new Vector3(-halfTile - halfSeg, yMin, -outer), new Vector3(-halfTile + halfSeg, yMin, -outer), yMax);
+		// NE (1,0) East wall
+		AddDoubleSidedWallQuad(vertices, indices, new Vector3(outer, yMin, -halfTile - halfSeg), new Vector3(outer, yMin, -halfTile + halfSeg), yMax);
+		// SE (1,1) East wall
+		AddDoubleSidedWallQuad(vertices, indices, new Vector3(outer, yMin, halfTile - halfSeg), new Vector3(outer, yMin, halfTile + halfSeg), yMax);
+		// SE (1,1) South wall
+		AddDoubleSidedWallQuad(vertices, indices, new Vector3(halfTile - halfSeg, yMin, outer), new Vector3(halfTile + halfSeg, yMin, outer), yMax);
+		// SW (0,1) South wall
+		AddDoubleSidedWallQuad(vertices, indices, new Vector3(-halfTile - halfSeg, yMin, outer), new Vector3(-halfTile + halfSeg, yMin, outer), yMax);
+		// SW (0,1) West wall
+		AddDoubleSidedWallQuad(vertices, indices, new Vector3(-outer, yMin, halfTile - halfSeg), new Vector3(-outer, yMin, halfTile + halfSeg), yMax);
+
+		var occluder = new ArrayOccluder3D();
+		occluder.SetArrays(vertices.ToArray(), indices.ToArray());
+		return occluder;
+	}
+
+	private static void AddDoubleSidedWallQuad(List<Vector3> vertices, List<int> indices, Vector3 bottomA, Vector3 bottomB, float yMax)
+	{
+		int b = vertices.Count;
+		vertices.Add(bottomA);
+		vertices.Add(bottomB);
+		vertices.Add(new Vector3(bottomB.X, yMax, bottomB.Z));
+		vertices.Add(new Vector3(bottomA.X, yMax, bottomA.Z));
+
+		// Front face
+		indices.Add(b);
+		indices.Add(b + 1);
+		indices.Add(b + 2);
+		indices.Add(b);
+		indices.Add(b + 2);
+		indices.Add(b + 3);
+		// Back face so occlusion works from both sides of the corridor wall
+		indices.Add(b);
+		indices.Add(b + 2);
+		indices.Add(b + 1);
+		indices.Add(b);
+		indices.Add(b + 3);
+		indices.Add(b + 2);
+	}
+
+	public Vector2I GridToChunk(Vector2I gridPos)
+	{
+		int size = Mathf.Max(1, ChunkSizeInTiles);
+		int cx = Mathf.FloorToInt((float)gridPos.X / size);
+		int cy = Mathf.FloorToInt((float)gridPos.Y / size);
+		return new Vector2I(cx, cy);
+	}
+
+	public bool IsChunkLoaded(Vector2I chunkCoord) => !EnableSpatialChunks || _loadedChunks.Contains(chunkCoord);
+
+	public bool IsWorldPosInLoadedChunk(Vector3 worldPos) => IsChunkLoaded(GridToChunk(WorldToGrid(worldPos)));
+
+	public int GetChunkDistanceFromPlayer(Vector3 worldPos)
+	{
+		Node3D player = ResolvePlayerNode();
+		if (player == null)
+			return 0;
+
+		Vector2I playerChunk = _hasPlayerChunk
+			? _lastPlayerChunk
+			: GridToChunk(WorldToGrid(player.GlobalPosition));
+		Vector2I posChunk = GridToChunk(WorldToGrid(worldPos));
+		return Mathf.Max(Mathf.Abs(posChunk.X - playerChunk.X), Mathf.Abs(posChunk.Y - playerChunk.Y));
+	}
+
+	private Node3D GetOrCreateChunkRoot(Vector2I chunkCoord)
+	{
+		if (!_chunkRoots.TryGetValue(chunkCoord, out Node3D chunkRoot) || !IsInstanceValid(chunkRoot))
+		{
+			chunkRoot = new Node3D { Name = $"Chunk_{chunkCoord.X}_{chunkCoord.Y}" };
+			_tilesRoot.AddChild(chunkRoot);
+			_chunkRoots[chunkCoord] = chunkRoot;
+		}
+		return chunkRoot;
+	}
+
+	private Node3D ResolvePlayerNode()
+	{
+		if (_cachedPlayer != null && IsInstanceValid(_cachedPlayer))
+			return _cachedPlayer;
+
+		if (PlayerPath != null && !PlayerPath.IsEmpty)
+			_cachedPlayer = GetNodeOrNull<Node3D>(PlayerPath);
+
+		_cachedPlayer ??= GetParent()?.GetNodeOrNull<Node3D>("Player3d");
+		return _cachedPlayer;
+	}
+
+	private void RefreshChunksAndPropsImmediate()
+	{
+		if (!EnableSpatialChunks || _chunkRoots.Count == 0)
+			return;
+
+		Node3D player = ResolvePlayerNode();
+		Vector2I centerChunk = player != null
+			? GridToChunk(WorldToGrid(player.GlobalPosition))
+			: GridToChunk(SpawnCell);
+
+		_lastPlayerChunk = centerChunk;
+		_hasPlayerChunk = true;
+		_chunkPropRefreshTimer = ChunkPropRefreshInterval;
+		UpdateLoadedChunks(centerChunk);
+		if (_pendingPropPhysicsFrames <= 0)
+		{
+			UpdateChunkProps();
+		}
+	}
+
+	private void UpdateSpatialChunks(float dt)
+	{
+		Node3D player = ResolvePlayerNode();
+		if (player == null)
+			return;
+
+		Vector2I playerChunk = GridToChunk(WorldToGrid(player.GlobalPosition));
+		if (!_hasPlayerChunk || playerChunk != _lastPlayerChunk)
+		{
+			_lastPlayerChunk = playerChunk;
+			_hasPlayerChunk = true;
+			_chunkPropRefreshTimer = ChunkPropRefreshInterval;
+			UpdateLoadedChunks(playerChunk);
+			UpdateChunkProps();
+			return;
+		}
+
+		_chunkPropRefreshTimer -= dt;
+		if (_chunkPropRefreshTimer <= 0.0f)
+		{
+			_chunkPropRefreshTimer = ChunkPropRefreshInterval;
+			UpdateChunkProps();
+		}
+	}
+
+	private void UpdateLoadedChunks(Vector2I centerChunk)
+	{
+		_loadedChunks.Clear();
+		int radius = Mathf.Max(1, ChunkLoadDistance);
+
+		foreach (var kvp in _chunkRoots)
+		{
+			Vector2I coord = kvp.Key;
+			Node3D chunkRoot = kvp.Value;
+			bool loaded = Mathf.Abs(coord.X - centerChunk.X) <= radius && Mathf.Abs(coord.Y - centerChunk.Y) <= radius;
+			if (loaded)
+				_loadedChunks.Add(coord);
+
+			if (IsInstanceValid(chunkRoot) && chunkRoot.Visible != loaded)
+			{
+				// Toggling visibility culls distant meshes, lights, and occluders while keeping static colliders
+				// active so distant patrolling NPCs never fall through unloaded floors.
+				chunkRoot.Visible = loaded;
+			}
+		}
+	}
+
+	// Enables Continuous CD (and active simulation/visibility) only on loose world props inside loaded chunks,
+	// skipping player-held, chest-slot, satchel-stowed, or NPC-carried items.
+	private void UpdateChunkProps()
+	{
+		if (_trackedWorldProps.Count == 0)
+			return;
+
+		Player3d player3d = ResolvePlayerNode() as Player3d;
+		RigidBody3D heldBody = player3d?.HeldBody;
+		RigidBody3D chestItem = player3d?.ChestItem;
+
+		for (int i = _trackedWorldProps.Count - 1; i >= 0; i--)
+		{
+			RigidBody3D rb = _trackedWorldProps[i];
+			if (rb == null || !IsInstanceValid(rb))
+			{
+				_trackedWorldProps.RemoveAt(i);
+				_chunkFrozenProps.Remove(rb);
+				continue;
+			}
+
+			if (rb == heldBody || rb == chestItem)
+			{
+				if (!rb.ContinuousCd)
+					rb.ContinuousCd = true;
+				_chunkFrozenProps.Remove(rb);
+				continue;
+			}
+
+			// Skip stowed (satchel) or NPC-carried items that are no longer loose under _tilesRoot
+			if (rb.GetParent() != _tilesRoot || rb.CollisionLayer == 0)
+			{
+				_chunkFrozenProps.Remove(rb);
+				continue;
+			}
+
+			bool inLoadedChunk = IsChunkLoaded(GridToChunk(WorldToGrid(rb.GlobalPosition)));
+			if (inLoadedChunk)
+			{
+				if (!rb.ContinuousCd)
+					rb.ContinuousCd = true;
+				if (!rb.Visible)
+					rb.Visible = true;
+				if (_chunkFrozenProps.Remove(rb))
+				{
+					rb.LinearVelocity = Vector3.Zero;
+					rb.AngularVelocity = Vector3.Zero;
+					rb.Freeze = false;
+				}
+			}
+			else
+			{
+				if (rb.ContinuousCd)
+					rb.ContinuousCd = false;
+				if (rb.Visible)
+					rb.Visible = false;
+				if (!rb.Freeze)
+				{
+					rb.LinearVelocity = Vector3.Zero;
+					rb.AngularVelocity = Vector3.Zero;
+					rb.Freeze = true;
+					_chunkFrozenProps.Add(rb);
+				}
+			}
 		}
 	}
 
