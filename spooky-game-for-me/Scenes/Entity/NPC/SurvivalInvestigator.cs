@@ -110,6 +110,7 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 		AddChild(_satchelRoot);
 
 		ApplyFactionProfile();
+		ApplyArchetypeModifiers();
 
 		base._Ready();
 
@@ -172,6 +173,48 @@ public partial class SurvivalInvestigator : NoiseInvestigator
 				PatrolChanceWhenSupplied = 0.88f;
 				HomeIdleMinSeconds = 2.5f;
 				HomeIdleMaxSeconds = 5.5f;
+				break;
+		}
+	}
+
+	// Layers the NPC's individual sub-archetype (Stalker, Scavenger, Timid, Hunter) on top of
+	// its faction profile so members of the same faction have distinct personalities and strengths.
+	private void ApplyArchetypeModifiers()
+	{
+		switch (EnemyType)
+		{
+			case NpcArchetype.Stalker:
+				BaseAwareness = Mathf.Clamp(BaseAwareness * 1.08f, MinAwareness, MaxAwareness);
+				LosMemorySeconds += 0.6f;
+				SearchSpotCount += 1;
+				CrouchSpeed *= 1.12f;
+				AmbushTriggerDistance = Mathf.Max(AmbushTriggerDistance, 3.6f);
+				break;
+
+			case NpcArchetype.Scavenger:
+				ItemVisionRange *= 1.25f;
+				MaxPatrolCarryItems += 2;
+				PatrolOpportunisticMinValue = Mathf.Max(20, PatrolOpportunisticMinValue - 20);
+				MaxScavengeLegs += 2;
+				PatrolChanceWhenSupplied = Mathf.Clamp(PatrolChanceWhenSupplied * 0.65f, 0.15f, 0.95f);
+				break;
+
+			case NpcArchetype.Timid:
+				BaseAwareness = Mathf.Clamp(BaseAwareness * 0.92f, MinAwareness, MaxAwareness);
+				FleeSpeed *= 1.12f;
+				HideCalmDuration += 3.5f;
+				HidePanicDistance += 0.8f;
+				PatrolChanceWhenSupplied = Mathf.Clamp(PatrolChanceWhenSupplied * 0.75f, 0.15f, 0.95f);
+				break;
+
+			case NpcArchetype.Hunter:
+				BaseAwareness = Mathf.Clamp(BaseAwareness * 1.12f, MinAwareness, MaxAwareness);
+				AlertSpeed *= 1.06f;
+				ChaseSpeed *= 1.08f;
+				MeleeDamage *= 1.15f;
+				SearchSpotCount += 1;
+				PostLosSearchPriorityDuration += 4.0f;
+				PatrolChanceWhenSupplied = Mathf.Clamp(PatrolChanceWhenSupplied + 0.15f, 0.15f, 0.95f);
 				break;
 		}
 	}

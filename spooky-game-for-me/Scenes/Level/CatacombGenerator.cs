@@ -1650,25 +1650,20 @@ public partial class CatacombGenerator : Node3D
 	private void SpawnFactionSquad(PackedScene sceneToSpawn, NpcFaction faction, Vector3 homePos, int squadSize, RandomNumberGenerator rng, string namePrefix)
 	{
 		NpcSquad squad = NpcFactionCoordinator.CreateSquad(faction, homePos);
-		NoiseInvestigator.NpcArchetype[] archetypes = faction switch
+		NoiseInvestigator.NpcArchetype[] allArchetypes =
 		{
-			NpcFaction.Cultist => new[] { NoiseInvestigator.NpcArchetype.Stalker, NoiseInvestigator.NpcArchetype.Hunter },
-			NpcFaction.Cataphile => new[] { NoiseInvestigator.NpcArchetype.Scavenger, NoiseInvestigator.NpcArchetype.Timid },
-			NpcFaction.Police => new[] { NoiseInvestigator.NpcArchetype.Hunter },
-			_ => new[]
-			{
-				NoiseInvestigator.NpcArchetype.Stalker,
-				NoiseInvestigator.NpcArchetype.Scavenger,
-				NoiseInvestigator.NpcArchetype.Timid,
-				NoiseInvestigator.NpcArchetype.Hunter
-			}
+			NoiseInvestigator.NpcArchetype.Stalker,
+			NoiseInvestigator.NpcArchetype.Scavenger,
+			NoiseInvestigator.NpcArchetype.Timid,
+			NoiseInvestigator.NpcArchetype.Hunter
 		};
 
 		float spawnRadius = squadSize > 1 ? 0.85f : 0.0f;
 		for (int i = 0; i < squadSize; i++)
 		{
+			NoiseInvestigator.NpcArchetype chosenArchetype = allArchetypes[rng.RandiRange(0, allArchetypes.Length - 1)];
 			Node3D npc = sceneToSpawn.Instantiate<Node3D>();
-			npc.Name = $"{namePrefix}_{i + 1}";
+			npc.Name = $"{namePrefix}_{chosenArchetype}_{i + 1}";
 
 			float angle = (Mathf.Tau / Mathf.Max(1, squadSize)) * i;
 			Vector3 memberOffset = new Vector3(Mathf.Cos(angle) * spawnRadius, 0.0f, Mathf.Sin(angle) * spawnRadius);
@@ -1677,10 +1672,10 @@ public partial class CatacombGenerator : Node3D
 
 			if (npc is NoiseInvestigator investigator)
 			{
-				// Set Faction, SquadId, and EnemyType before AddChild so _Ready() initializes profiles & squad registration
+				// Set Faction, SquadId, and EnemyType before AddChild so _Ready() layers archetype on top of faction
 				investigator.Faction = faction;
 				investigator.SquadId = squad.SquadId;
-				investigator.EnemyType = archetypes[rng.RandiRange(0, archetypes.Length - 1)];
+				investigator.EnemyType = chosenArchetype;
 				investigator.Initialize(this, homePos);
 			}
 

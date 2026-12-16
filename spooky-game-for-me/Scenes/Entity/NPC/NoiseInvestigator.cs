@@ -1781,21 +1781,23 @@ public partial class NoiseInvestigator : CharacterBody3D
 
 	private float GetArchetypeBaseFear()
 	{
-		float archetypeBase = EnemyType switch
+		float factionBase = Faction switch
 		{
-			NpcArchetype.Timid => 0.42f,
-			NpcArchetype.Scavenger => 0.24f,
-			NpcArchetype.Hunter => 0.02f,
-			_ => 0.10f // Stalker
+			NpcFaction.Police => 0.04f,
+			NpcFaction.Cultist => 0.08f,
+			NpcFaction.Cataphile => 0.28f,
+			_ => 0.15f
 		};
 
-		return Faction switch
+		float archetypeDelta = EnemyType switch
 		{
-			NpcFaction.Police => 0.0f,
-			NpcFaction.Cultist => Mathf.Min(archetypeBase, 0.06f),
-			NpcFaction.Cataphile => Mathf.Max(archetypeBase, 0.42f),
-			_ => archetypeBase
+			NpcArchetype.Timid => 0.22f,
+			NpcArchetype.Scavenger => 0.08f,
+			NpcArchetype.Hunter => -0.08f,
+			_ => -0.02f // Stalker
 		};
+
+		return Mathf.Clamp(factionBase + archetypeDelta, 0.0f, 0.75f);
 	}
 
 	protected float ComputeFear()
