@@ -46,33 +46,40 @@ script = ExtResource("1_lantern")
 [node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=156651740]
 shape = SubResource("CylinderShape3D_lantern")
 
-[node name="lamp" parent="." unique_id=1543961565 instance=ExtResource("2_xhjpg")]
-transform = Transform3D(0.43, 0, 0, 0, 0.43, 0, 0, 0, 0.43, -3.813207e-05, -0.0052745193, 0.00016248971)
-
-[node name="Cube" parent="lamp" index="0" unique_id=526349467]
-surface_material_override/0 = SubResource("StandardMaterial3D_hivcd")
-
-[node name="Cube_001" parent="lamp" index="1" unique_id=350361425]
-surface_material_override/0 = SubResource("ShaderMaterial_s1xo6")
-
-[node name="Cube_002" parent="lamp" index="2" unique_id=656336442]
-surface_material_override/0 = SubResource("StandardMaterial3D_4vi12")
-
-[node name="FlameCore" type="MeshInstance3D" parent="." unique_id=234152809]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.02, 0)
-cast_shadow = 0
-mesh = SubResource("SphereMesh_flame")
-
 [node name="LanternLight" type="OmniLight3D" parent="." unique_id=409699514]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.02, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.015500072, 0)
 light_color = Color(1, 0.72, 0.36, 1)
 light_energy = 1.65
 light_volumetric_fog_energy = 0.32
+light_cull_mask = 4294967293
 shadow_enabled = true
 shadow_bias = 0.04
 shadow_normal_bias = 0.6
 shadow_blur = 1.2
 omni_attenuation = 2.0
+
+[node name="lamp" parent="." unique_id=1543961565 instance=ExtResource("2_xhjpg")]
+transform = Transform3D(0.43, 0, 0, 0, 0.43, 0, 0, 0, 0.43, -3.813207e-05, -0.06261476, 0.00016248971)
+
+[node name="Cube" parent="lamp" index="0" unique_id=526349467]
+layers = 2
+cast_shadow = 0
+surface_material_override/0 = SubResource("StandardMaterial3D_hivcd")
+
+[node name="Cube_001" parent="lamp" index="1" unique_id=350361425]
+layers = 3
+surface_material_override/0 = SubResource("ShaderMaterial_s1xo6")
+
+[node name="Cube_002" parent="lamp" index="2" unique_id=656336442]
+layers = 2
+cast_shadow = 0
+surface_material_override/0 = SubResource("StandardMaterial3D_4vi12")
+
+[node name="FlameCore" type="MeshInstance3D" parent="." unique_id=234152809]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.02, 0)
+layers = 2
+cast_shadow = 0
+mesh = SubResource("SphereMesh_flame")
 
 [node name="PhysicsSoundEmitter" type="Node" parent="." unique_id=865958952]
 script = ExtResource("2_snd")
