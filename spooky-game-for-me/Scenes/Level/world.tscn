@@ -25,7 +25,6 @@ ambient_light_energy = 0.038
 tonemap_mode = 3
 ssao_enabled = true
 ssao_intensity = 2.4
-ssil_enabled = true
 ssil_intensity = 0.75
 glow_enabled = true
 glow_intensity = 0.35
@@ -60,9 +59,9 @@ mesh = SubResource("BoxMesh_utc5s")
 [node name="CatacombGenerator" type="Node3D" parent="." unique_id=834951336]
 script = ExtResource("3_gen")
 UseRandomSeed = true
-GridWidth = 35
-GridHeight = 35
-TargetCellCount = 400
+GridWidth = 40
+GridHeight = 40
+TargetCellCount = 500
 PlayerPath = NodePath("../Player3d")
 
 [node name="DirectionalLight3D" type="DirectionalLight3D" parent="." unique_id=80573801]

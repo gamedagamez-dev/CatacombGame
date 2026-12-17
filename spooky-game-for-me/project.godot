@@ -11,7 +11,7 @@ config_version=5
 [application]
 
 config/name="SpookyGameForMe"
-config/version="0.10"
+config/version="0.29"
 run/main_scene="uid://b3v2eyoj17bqp"
 config/features=PackedStringArray("4.8", "C#", "Forward Plus")
 config/icon="res://icon.svg"
