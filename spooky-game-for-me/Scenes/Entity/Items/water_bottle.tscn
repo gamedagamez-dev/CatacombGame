@@ -1,16 +1,19 @@
-[gd_scene format=3]
+[gd_scene format=3 uid="uid://1gnfgp82ndjq"]
 
-[ext_resource type="Script" path="res://Scenes/Entity/Items/ConsumableItem.cs" id="1_consumable"]
+[ext_resource type="Script" uid="uid://d2ffbe8ctlbvj" path="res://Scenes/Entity/Items/ConsumableItem.cs" id="1_consumable"]
 [ext_resource type="Script" uid="uid://c7275u8t4thh" path="res://Scenes/Systems/Audio/PhysicsSoundEmitter.cs" id="2_snd"]
 [ext_resource type="AudioStream" uid="uid://bqt3rw05i1h6g" path="res://Assets/SoundAssets/TinCanFalling.ogg" id="3_sfx"]
+[ext_resource type="PackedScene" uid="uid://sxjtvbd8t1eq" path="res://Assets/3d/props/water.glb" id="4_ea87f"]
+[ext_resource type="Texture2D" uid="uid://1srxvdxqtnqi" path="res://Assets/3d/textures/watertxt/bottle_Base_color.png" id="5_wncit"]
+[ext_resource type="Texture2D" uid="uid://bsiuvuhfu4qou" path="res://Assets/3d/textures/watertxt/cap_Base_color.png" id="6_ea7p6"]
 
 [sub_resource type="PhysicsMaterial" id="PhysicsMaterial_bottle"]
 friction = 0.48
 bounce = 0.22
 
 [sub_resource type="CylinderShape3D" id="CylinderShape3D_bottle"]
-height = 0.21
-radius = 0.038
+height = 0.25757813
+radius = 0.04296875
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_bottle"]
 transparency = 1
@@ -24,7 +27,7 @@ bottom_radius = 0.038
 height = 0.17
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_cap"]
-albedo_color = Color(0.16, 0.22, 0.30, 1)
+albedo_color = Color(0.16, 0.22, 0.3, 1)
 roughness = 0.65
 
 [sub_resource type="CylinderMesh" id="CylinderMesh_cap"]
@@ -33,7 +36,14 @@ top_radius = 0.018
 bottom_radius = 0.02
 height = 0.038
 
-[node name="WaterBottle" type="RigidBody3D"]
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_0m5jg"]
+albedo_texture = ExtResource("5_wncit")
+roughness = 0.0
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_5eqso"]
+albedo_texture = ExtResource("6_ea7p6")
+
+[node name="WaterBottle" type="RigidBody3D" unique_id=63767393]
 mass = 0.32
 physics_material_override = SubResource("PhysicsMaterial_bottle")
 continuous_cd = true
@@ -45,25 +55,36 @@ DisplayName = "Water Bottle"
 RestoreAmount = 0.4
 UsesRemaining = 2
 
-[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+[node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=2128963602]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.02378907, 0)
 shape = SubResource("CylinderShape3D_bottle")
 
-[node name="BottleMesh" type="MeshInstance3D" parent="."]
+[node name="BottleMesh" type="MeshInstance3D" parent="." unique_id=2003013464]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.015, 0)
+visible = false
 mesh = SubResource("CylinderMesh_body")
 
-[node name="CapMesh" type="MeshInstance3D" parent="."]
+[node name="CapMesh" type="MeshInstance3D" parent="." unique_id=1288753830]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.085, 0)
+visible = false
 mesh = SubResource("CylinderMesh_cap")
 
-[node name="PhysicsSoundEmitter" type="Node" parent="."]
+[node name="PhysicsSoundEmitter" type="Node" parent="." unique_id=1390543173]
 script = ExtResource("2_snd")
 ImpactSound = ExtResource("3_sfx")
 MinImpactSpeed = 0.75
 MaxImpactSpeed = 7.5
 LoudnessMultiplier = 1.15
-MaxSoundRange = 16.0
 CooldownSeconds = 0.15
 PitchMin = 0.68
-PitchMax = 0.80
+PitchMax = 0.8
 VolumeDbOffset = -4.5
+
+[node name="water" parent="." unique_id=1012595721 instance=ExtResource("4_ea87f")]
+transform = Transform3D(0.095, 0, 0, 0, 0.095, 0, 0, 0, 0.095, 0, -0.056635216, 0)
+
+[node name="Cylinder" parent="water" index="0" unique_id=1661057377]
+surface_material_override/0 = SubResource("StandardMaterial3D_0m5jg")
+surface_material_override/1 = SubResource("StandardMaterial3D_5eqso")
+
+[editable path="water"]

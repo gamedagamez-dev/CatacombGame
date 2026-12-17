@@ -22,7 +22,7 @@ albedo_texture = ExtResource("3_6wwy0")
 [sub_resource type="ShaderMaterial" id="ShaderMaterial_s1xo6"]
 render_priority = 0
 shader = ExtResource("4_jturh")
-shader_parameter/tint_color = Color(0.443137, 0.368627, 1, 0.611765)
+shader_parameter/tint_color = Color(0.4557557, 0.113644905, 9.62615e-08, 0.6117647)
 shader_parameter/backlight_color = Color(0.5, 0.5, 0.5, 1)
 shader_parameter/noise_strenght = 0.005
 shader_parameter/roughness = 0.0

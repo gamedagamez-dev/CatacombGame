@@ -1,8 +1,11 @@
-[gd_scene format=3]
+[gd_scene format=3 uid="uid://dg541vldc6siu"]
 
-[ext_resource type="Script" path="res://Scenes/Entity/Items/ConsumableItem.cs" id="1_consumable"]
+[ext_resource type="Script" uid="uid://d2ffbe8ctlbvj" path="res://Scenes/Entity/Items/ConsumableItem.cs" id="1_consumable"]
 [ext_resource type="Script" uid="uid://c7275u8t4thh" path="res://Scenes/Systems/Audio/PhysicsSoundEmitter.cs" id="2_snd"]
 [ext_resource type="AudioStream" uid="uid://bqt3rw05i1h6g" path="res://Assets/SoundAssets/TinCanFalling.ogg" id="3_tin_sfx"]
+[ext_resource type="PackedScene" uid="uid://eldcntd6ft38" path="res://Assets/3d/props/food.glb" id="4_777tp"]
+[ext_resource type="Texture2D" uid="uid://14om1n8301i3" path="res://Assets/3d/textures/foodtxt/FOOD_Base_color.png" id="5_c7vy5"]
+[ext_resource type="Texture2D" uid="uid://bq1l560gi4lrt" path="res://Assets/3d/textures/foodtxt/bin_Base_color.png" id="6_tg2rh"]
 
 [sub_resource type="PhysicsMaterial" id="PhysicsMaterial_ration"]
 friction = 0.55
@@ -28,36 +31,48 @@ roughness = 0.92
 material = SubResource("StandardMaterial3D_label")
 size = Vector3(0.11, 0.008, 0.068)
 
-[node name="FoodRation" type="RigidBody3D"]
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_6wwy0"]
+albedo_texture = ExtResource("5_c7vy5")
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_jturh"]
+albedo_texture = ExtResource("6_tg2rh")
+
+[node name="FoodRation" type="RigidBody3D" unique_id=1302568128]
 mass = 0.26
 physics_material_override = SubResource("PhysicsMaterial_ration")
 continuous_cd = true
 contact_monitor = true
 max_contacts_reported = 6
 script = ExtResource("1_consumable")
-Kind = 0
-DisplayName = "Ration Tin"
-RestoreAmount = 0.45
-UsesRemaining = 1
 
-[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+[node name="CollisionShape3D" type="CollisionShape3D" parent="." unique_id=1396831269]
 shape = SubResource("BoxShape3D_ration")
 
-[node name="TinMesh" type="MeshInstance3D" parent="."]
+[node name="TinMesh" type="MeshInstance3D" parent="." unique_id=918742878]
+visible = false
 mesh = SubResource("BoxMesh_tin")
 
-[node name="LabelMesh" type="MeshInstance3D" parent="."]
+[node name="LabelMesh" type="MeshInstance3D" parent="." unique_id=773998652]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.025, 0)
+visible = false
 mesh = SubResource("BoxMesh_label")
 
-[node name="PhysicsSoundEmitter" type="Node" parent="."]
+[node name="PhysicsSoundEmitter" type="Node" parent="." unique_id=1176349402]
 script = ExtResource("2_snd")
 ImpactSound = ExtResource("3_tin_sfx")
 MinImpactSpeed = 0.7
 MaxImpactSpeed = 7.5
 LoudnessMultiplier = 1.45
 MaxSoundRange = 20.0
-CooldownSeconds = 0.14
 PitchMin = 0.82
 PitchMax = 0.96
 VolumeDbOffset = -1.5
+
+[node name="food" parent="." unique_id=400294565 instance=ExtResource("4_777tp")]
+transform = Transform3D(-5.9010374e-09, 0, 0.135, 0, 0.135, 0, -0.135, 0, -5.9010374e-09, 0, 0, 0)
+
+[node name="Cube" parent="food" index="0" unique_id=727320154]
+surface_material_override/0 = SubResource("StandardMaterial3D_6wwy0")
+surface_material_override/1 = SubResource("StandardMaterial3D_jturh")
+
+[editable path="food"]
